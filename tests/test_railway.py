@@ -1,17 +1,20 @@
 import json
+import re
 import secrets
 
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import Session
 
+from app import main as web
 from app import predeploy, railway
 from app.config import DEVELOPMENT_KEY, Settings
 from app.database import Base
 from app.main import health
 from app.models import User
-from app.security import verify_password
+from app.security import hash_password, verify_password
 
 
 def deployment(**overrides):
@@ -87,3 +90,75 @@ def test_first_deploy_requires_valid_admin_and_health_checks_schema(monkeypatch)
             predeploy.ensure_admin(db)
         assert db.scalar(select(User.id)) is None
     engine.dispose()
+
+
+def test_railway_start_without_predeploy_initializes_empty_database(monkeypatch, tmp_path):
+    database = create_engine(f"sqlite:///{tmp_path / 'empty.db'}")
+    password = secrets.token_urlsafe(24)
+    monkeypatch.setenv("INITIAL_ADMIN_EMAIL", "admin@example.org")
+    monkeypatch.setenv("INITIAL_ADMIN_PASSWORD_HASH", hash_password(password))
+    monkeypatch.setattr(web.settings, "railway_project_id", "test")
+    monkeypatch.setattr(web, "engine", database)
+
+    def session():
+        with Session(database, expire_on_commit=False) as db:
+            yield db
+
+    def csrf(response):
+        return re.search(r'name="csrf" value="([^"]+)"', response.text).group(1)
+
+    monkeypatch.setitem(web.app.dependency_overrides, web.get_db, session)
+    assert inspect(database).get_table_names() == []
+    with TestClient(web.app, base_url="https://example.org") as client:
+        assert client.get("/health").text == "ok"
+        assert set(inspect(database).get_table_names()) == set(Base.metadata.tables) | {"alembic_version"}
+        page = client.get("/login?admin=true")
+        panel = client.post("/login", data={
+            "csrf": csrf(page), "email": "admin@example.org", "password": password,
+        })
+        assert panel.url.path == "/admin"
+        result = client.post("/admin/clients", data={
+            "csrf": csrf(panel), "full_name": "Cliente Prueba", "phone": "00000001",
+        })
+        assert "Cliente Prueba" in result.text
+
+    # Simulate the next deployment with the initial credentials already removed.
+    monkeypatch.delenv("INITIAL_ADMIN_EMAIL")
+    monkeypatch.delenv("INITIAL_ADMIN_PASSWORD_HASH")
+    predeploy.prepare_database(database)
+    with TestClient(web.app, base_url="https://example.org") as client:
+        result = client.post("/login", data={"csrf": csrf(client.get("/login")), "phone": "00000001"})
+        assert result.url.path == "/dashboard" and "No tiene suscripciones vigentes" in result.text
+    with Session(database) as db:
+        assert db.scalars(select(User.role).order_by(User.id)).all() == ["admin", "customer"]
+    database.dispose()
+
+
+def test_retry_after_missing_initial_admin_settings(monkeypatch):
+    database = create_engine("sqlite://")
+    monkeypatch.delenv("INITIAL_ADMIN_EMAIL", raising=False)
+    monkeypatch.delenv("INITIAL_ADMIN_PASSWORD_HASH", raising=False)
+    with pytest.raises(SystemExit, match="primer administrador"):
+        predeploy.prepare_database(database)
+    monkeypatch.setenv("INITIAL_ADMIN_EMAIL", "admin@example.org")
+    monkeypatch.setenv("INITIAL_ADMIN_PASSWORD_HASH", hash_password(secrets.token_urlsafe(24)))
+    predeploy.prepare_database(database)
+    with Session(database) as db:
+        assert db.scalars(select(User.role)).one() == "admin"
+    database.dispose()
+
+
+def test_inconsistent_migration_history_is_not_reset(monkeypatch):
+    database = create_engine("sqlite://")
+    monkeypatch.setenv("INITIAL_ADMIN_EMAIL", "admin@example.org")
+    monkeypatch.setenv("INITIAL_ADMIN_PASSWORD_HASH", hash_password(secrets.token_urlsafe(24)))
+    predeploy.prepare_database(database)
+    with database.begin() as connection:
+        revision = connection.scalar(text("SELECT version_num FROM alembic_version"))
+        connection.execute(text("DROP TABLE users"))
+    with pytest.raises(RuntimeError, match="Faltan tablas.*users"):
+        predeploy.prepare_database(database)
+    with database.connect() as connection:
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == revision
+        assert not inspect(connection).has_table("users")
+    database.dispose()

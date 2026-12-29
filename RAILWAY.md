@@ -45,7 +45,7 @@ El comando imprime un bloque JSON entre llaves con la referencia a MySQL, la cla
 3. En ese mismo proyecto, pulsa **+ New → GitHub Repo**. Autoriza el acceso al repositorio privado y selecciona la rama `main`. Si se ofrece **Add Variables**, elígelo. [Inicio rápido de Railway](https://docs.railway.com/quick-start).
 4. En el servicio **web**, abre **Variables → RAW Editor**, elige JSON si aparece un selector y pega el bloque del paso 2. Descarta las sugerencias de `.env.example` para desarrollo local. Si cambiaste el nombre de MySQL, ajusta la referencia de `DATABASE_URL` al nombre real del servicio. [Variables y referencias](https://docs.railway.com/variables).
 5. Guarda y pulsa **Deploy**. Si Railway intentó iniciar antes de que configuraras las variables, vuelve a desplegar la web. Deja el puerto y los comandos de inicio bajo la configuración del proyecto.
-6. Espera a que el despliegue figure como activo. Railway construye la imagen, aplica las migraciones, crea el administrador si todavía no existe y comprueba el acceso a la tabla de usuarios en `/health`. [Pasos previos al despliegue](https://docs.railway.com/deployments/pre-deploy-command).
+6. Espera a que el despliegue figure como activo. Railway ejecuta `python -m app.predeploy`. Al arrancar en Railway, la web también aplica cualquier migración pendiente y comprueba que existan las tablas y el administrador antes de admitir solicitudes. El mensaje `Base de datos de Medeiros lista.` confirma que completó este paso. [Pasos previos al despliegue](https://docs.railway.com/deployments/pre-deploy-command).
 7. En el servicio web, abre **Settings → Networking → Public Networking → Generate Domain**. Si te pide puerto, usa el detectado por Railway. Copia la URL HTTPS. [Dominios de Railway](https://docs.railway.com/networking/public-networking).
 
 ## 4. Comprobar el portal
@@ -67,6 +67,19 @@ Agrega estas rutas al final del dominio generado.
 ## Actualizaciones y diagnóstico
 
 Con los [despliegues automáticos de GitHub](https://docs.railway.com/deployments/github-autodeploys) activos, los cambios que publiques en `main` volverán a desplegar la web. Conserva el mismo servicio MySQL para mantener los datos.
+
+### Error 1146 al entrar al panel
+
+Si el registro indica `Table 'railway.users' doesn't exist`, la web ha consultado una base donde falta la tabla de usuarios.
+
+1. En el servicio web **Medeiros → Variables**, confirma que `DATABASE_URL` apunta al MySQL correcto del mismo entorno. Si el servicio se llama `MySQL`, usa `${{MySQL.MYSQL_URL}}`. Si esperabas encontrar usuarios ya registrados en la nube, confirma primero que sea la base y el volumen originales.
+2. Para el primer arranque verifica que sigan presentes `INITIAL_ADMIN_EMAIL` e `INITIAL_ADMIN_PASSWORD_HASH`. Si te faltan, ejecuta `.venv/bin/python -m app.railway` en tu equipo y copia solo esas dos variables. Conserva la clave de sesión y la referencia de conexión.
+3. Despliega el último commit en el servicio web. En **Settings → Deploy**, el comando previo al despliegue debe ser `python -m app.predeploy`. Si Railway no cargó `railway.json`, puedes configurarlo manualmente en **Pre-Deploy Command**. El comando termina al preparar la base. Deja el inicio del servidor a cargo del Dockerfile.
+4. Comprueba que `/health` devuelva `ok` y entra en `/login?admin=true`. Una base nueva tendrá las tablas `users`, `subscriptions`, `verification_requests`, `audit_events` y `alembic_version`.
+
+Si el despliegue informa que faltan tablas después de migrar, revisa la base y el historial de migraciones antes de reintentar. Evita borrar el volumen, crear tablas a mano o cambiar `alembic_version`.
+
+### Otras comprobaciones
 
 | Problema | Qué revisar |
 | --- | --- |

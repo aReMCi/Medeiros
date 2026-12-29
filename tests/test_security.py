@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -196,6 +197,8 @@ def test_customer_login_form_and_brand(portal):
     assert 'name="email"' not in page.text and 'type="tel" name="phone"' in page.text
     assert 'name="password"' not in page.text
     assert 'Medeiros Servicios Digitales' in page.text
+    icon = client.get("/favicon.ico")
+    assert icon.status_code == 200 and icon.headers["content-type"] == "image/jpeg"
     for color in ("blanco", "negro"):
         logo = f"/static/image/logo-fondo-{color}.jpeg"
         assert logo in page.text
@@ -203,6 +206,28 @@ def test_customer_login_form_and_brand(portal):
     assert 'name="email"' in client.get("/login?admin=true").text
     login(client, "7123-4567")
     assert "Asignación Uno" in client.get("/dashboard").text
+
+
+@pytest.mark.parametrize("admin", [False, True])
+@pytest.mark.parametrize(("method", "stage"), [("scalar", "consultar_usuario"), ("commit", "registrar_acceso")])
+def test_login_database_failure_is_private_and_retryable(portal, monkeypatch, caplog, admin, method, stage):
+    client, TestSession, _, _ = portal
+    fields = {"email": "admin@example.test", "password": "admin-test-password"} if admin else {"phone": "71234567"}
+    fields["csrf"] = form_csrf(client.get("/login?admin=true" if admin else "/login").text)
+
+    def fail(*args, **kwargs):
+        raise OperationalError("private-query", fields, Exception(2006, "private-driver-message"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(TestSession.class_, method, fail)
+        result = client.post("/login", data=fields, follow_redirects=False)
+    assert result.status_code == 503 and "No se pudo completar el ingreso" in result.text
+    assert ('name="password"' in result.text) == admin
+    assert f"login_error etapa={stage} tipo=OperationalError codigo=2006" in caplog.text
+    assert all(s not in caplog.text for s in (*fields.values(), "private-driver-message", "private-query"))
+    assert client.get("/dashboard", follow_redirects=False).headers["location"] == "/login"
+    fields["csrf"] = form_csrf(result.text)
+    assert client.post("/login", data=fields).url.path == ("/admin" if admin else "/dashboard")
 
 
 def test_customer_rejects_invalid_phone_and_duplicates(portal):

@@ -96,7 +96,7 @@ Instala las dependencias de desarrollo con `pip install -r requirements-dev.txt`
 
 ## Despliegue de prueba en Railway
 
-La [guía de Railway](RAILWAY.md) explica cómo publicar el repositorio privado, crear MySQL y configurar el primer administrador. `railway.json` ejecuta `python -m app.predeploy` antes de iniciar el servicio y comprueba `/health`. El contenedor usa el puerto `PORT` o el 8000 de forma predeterminada. Docker Compose sigue aplicando las migraciones al arrancar en local.
+La [guía de Railway](RAILWAY.md) explica cómo publicar el repositorio privado, crear MySQL y configurar el primer administrador. `railway.json` ejecuta `python -m app.predeploy` antes de iniciar el servicio y comprueba `/health`. Al arrancar en Railway, la web también comprueba las tablas en su propia conexión, aplica las migraciones pendientes y crea el primer administrador si falta. El contenedor usa el puerto `PORT` o el 8000 de forma predeterminada. Docker Compose sigue aplicando las migraciones al arrancar en local.
 
 Mantén fuera del repositorio los secretos, las copias de bases de datos y el bloque generado por `python -m app.railway`. Antes de usar datos reales, verifica la titularidad del celular y prueba las copias de seguridad. El límite por IP se guarda en memoria y necesita almacenamiento compartido si se utilizan varias réplicas.
 
