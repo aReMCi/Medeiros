@@ -1,0 +1,4 @@
+{% macro phone_input(value='', autocomplete='off') -%}
+<input type="tel" name="phone" inputmode="tel" aria-label="Número de celular" autocomplete="{{ autocomplete }}"
+       value="{{ value or '' }}" placeholder="Ej. 7123 4567" maxlength="32" minlength="7" required>
+{%- endmacro %}

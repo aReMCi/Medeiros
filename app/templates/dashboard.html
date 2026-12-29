@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% from "subscription_fields.html" import sub_status, service_tabs %}
+{% block title %}Mi panel{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div><p class="eyebrow">ESPACIO DEL CLIENTE</p><h1>Hola, {{ user.full_name.split(' ')[0] }}.</h1>{% if subscriptions %}<p class="subheading">Revisa tus suscripciones y el estado de tus solicitudes.</p>{% endif %}</div>
+  <span class="pill pill-neutral">Cliente activo</span>
+</section>
+{% if not subscriptions %}
+<section class="card empty-state no-subscriptions">
+  <svg class="section-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M9 15h6"/></svg>
+  <h2>No tiene suscripciones vigentes</h2>
+</section>
+{% else %}
+<div class="dashboard-grid">
+  <section class="card subscription-card">
+    <div class="section-heading">
+      <div><p class="eyebrow">Tus cuentas</p><h2>Mis suscripciones <span class="heading-count">{{ subscriptions|length }}</span></h2></div>
+    </div>
+    {% call(group) service_tabs(providers, subscriptions) %}
+    {% for sub in group %}
+    <article class="service-details">
+      <div class="section-heading">
+        <h3>{% if sub.provider == 'Netflix' %}<span class="provider-icon" aria-hidden="true"></span>{% endif %}{{ sub.provider }} <small>#{{ sub.id }}</small></h3>
+        {{ sub_status(sub) }}
+      </div>
+      {% if sub.account_label != sub.provider and '@' not in sub.account_label %}<p class="muted-copy">{{ sub.account_label }}</p>{% endif %}
+      {% if sub.start_date %}
+      <div class="detail-row"><span>Fecha de inicio</span><strong>{{ sub.start_date.strftime('%d/%m/%Y') }}</strong></div>
+      <div class="detail-row"><span>Meses pagados</span><strong>{{ sub.months_paid }}</strong></div>
+      {% endif %}
+      <div class="detail-row"><span>Vencimiento</span><strong>{{ sub.expires_at.strftime('%d/%m/%Y') if sub.expires_at else 'Sin fecha registrada' }}</strong></div>
+    </article>
+    {% endfor %}
+    {% endcall %}
+    <div class="safe-callout"><span class="callout-icon">i</span><span>Los códigos y accesos de verificación no se almacenan en este portal. Completa las verificaciones únicamente en el flujo oficial del proveedor.</span></div>
+  </section>
+  <section class="card request-card">
+    <div class="section-heading"><div><p class="eyebrow">AUTOSERVICIO</p><h2>Nueva solicitud</h2></div><svg class="section-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 17V11a8 8 0 0 1 16 0v6q0 4-4 4h-4"/><rect x="3" y="11" width="4" height="7" rx="2"/><rect x="17" y="11" width="4" height="7" rx="2"/></svg></div>
+    <form method="post" action="/requests" class="form-stack">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      {% if subscriptions|length > 1 %}
+      <label>Cuenta
+        <select name="subscription_id" required>
+          {% for sub in subscriptions %}<option value="{{ sub.id }}">{{ sub.provider }} · #{{ sub.id }}</option>{% endfor %}
+        </select>
+      </label>
+      {% endif %}
+      <label>¿En qué necesitas ayuda?<textarea name="summary" rows="3" minlength="5" maxlength="240" placeholder="Describe brevemente el problema, sin incluir contraseñas ni códigos." required></textarea></label>
+      <label class="checkbox-row"><input type="checkbox" name="sensitive" value="true"><span>Es una verificación sensible o requiere revisión del administrador</span></label>
+      <button class="button button-primary" type="submit">Enviar solicitud</button>
+      <p class="fine-print">No incluyas contraseñas, códigos, datos de pago ni información confidencial.</p>
+    </form>
+  </section>
+</div>
+{% endif %}
+{% if subscriptions or requests %}
+<section class="card history-card">
+  <div class="section-heading"><div><p class="eyebrow">SEGUIMIENTO</p><h2>Historial de solicitudes</h2></div><span class="record-count">{{ requests|length }} registros</span></div>
+  {% if requests %}
+  <div class="table-wrap"><table><thead><tr><th>Solicitud</th><th>Cuenta</th><th>Fecha</th><th>Estado</th></tr></thead><tbody>
+  {% for item in requests %}<tr><td><strong>{{ item.summary }}</strong><small>#{{ item.id }}</small>{% if item.admin_note %}<small class="admin-response">Nota del administrador: {{ item.admin_note }}</small>{% endif %}</td><td>{% if item.subscription in subscriptions %}{{ item.subscription.provider }} · #{{ item.subscription_id }}{% else %}—{% endif %}</td><td>{{ item.created_at.strftime('%d/%m/%Y %H:%M') }}</td><td><span class="pill {% if item.status == 'completed' %}pill-green{% elif item.status == 'admin_review' %}pill-amber{% elif item.status == 'closed' %}pill-neutral{% else %}pill-blue{% endif %}">{{ {'pending':'Pendiente','admin_review':'Revisión admin.','completed':'Completada','closed':'Cerrada'}.get(item.status, item.status) }}</span></td></tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}<div class="empty-state compact"><span>Todavía no has creado solicitudes.</span></div>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

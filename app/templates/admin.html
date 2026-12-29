@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% from "phone.html" import phone_input %}
+{% from "subscription_fields.html" import customer_select, period_fields %}
+{% block title %}Administración{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div>
+    <p class="eyebrow">Panel de control</p>
+    <h1>Administración</h1>
+    <p class="subheading">Gestiona clientes, suscripciones y solicitudes.</p>
+  </div>
+  <span class="pill pill-blue">Administrador</span>
+</section>
+<section class="admin-grid">
+  <div class="card admin-form-card">
+    <div class="section-heading">
+      <div><p class="eyebrow">Acceso</p><h2>Registrar cliente</h2></div>
+      <svg class="section-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m3-14v6m-3-3h6"/></svg>
+    </div>
+    <form method="post" action="/admin/clients" class="form-stack">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <label>Nombre completo<input name="full_name" required minlength="2" maxlength="160" autocomplete="off"></label>
+      <label>Número de celular{{ phone_input() }}</label>
+      <p class="fine-print">El cliente ingresará solo con este número. Verifica que le pertenezca antes de guardar.</p>
+      <button class="button button-primary" type="submit">Crear cliente</button>
+    </form>
+  </div>
+  <div class="card admin-form-card">
+    <div class="section-heading">
+      <div><p class="eyebrow">Asignación</p><h2>Registrar suscripción</h2></div>
+      <svg class="section-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="3"/><path d="M8 21h8m-6-7V8l5 3Z"/></svg>
+    </div>
+    <form method="post" action="/admin/subscriptions" class="form-stack" data-subscription>
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <fieldset class="provider-picker">
+        <legend>Cuenta <span>Elige una o varias</span></legend>
+        <div class="provider-options">
+          {% for provider, key in providers.items() %}
+          <label><input type="checkbox" name="providers" value="{{ provider }}" aria-controls="account-{{ key }}">{{ provider }}</label>
+          {% endfor %}
+        </div>
+      </fieldset>
+      {% for provider, key in providers.items() %}
+      {% if key == 'flujo' %}
+      <label class="service-account">Usuario de Flujo TV
+        <input type="text" id="account-{{ key }}" name="username_flujo" placeholder="Nombre de usuario"
+               autocomplete="off" maxlength="120" spellcheck="false">
+      </label>
+      {% else %}
+      <label class="service-account">Correo de {{ provider }}
+        <input type="email" id="account-{{ key }}" name="email_{{ key }}" placeholder="cuenta@ejemplo.com"
+               autocomplete="off" maxlength="254" spellcheck="false">
+      </label>
+      {% endif %}
+      {% endfor %}
+      {{ customer_select(clients) }}
+      {{ period_fields(today, 1) }}
+      <button class="button button-primary" type="submit">Guardar suscripción</button>
+    </form>
+  </div>
+</section>
+<section class="card history-card">
+  <div class="section-heading">
+    <div><p class="eyebrow">Directorio</p><h2>Clientes <span class="heading-count">{{ clients|length }}</span></h2></div>
+  </div>
+  {% if clients %}
+  {% if clients|rejectattr('phone')|list %}
+  <p class="notice notice-pending">Hay clientes sin celular. Agrega y guarda su número para habilitar el inicio de sesión.</p>
+  {% endif %}
+  <div class="table-wrap">
+    <table><thead><tr><th>Cliente</th><th>Suscripciones</th><th>Estado</th><th>Administrar</th></tr></thead>
+      <tbody>{% for client in clients %}
+      <tr>
+        <td>
+          <strong>{{ client.full_name }}</strong>
+          {% if client.phone %}<small>{{ client.phone }}</small>
+          {% else %}<small class="pending-phone">Falta celular · ID {{ client.id }}</small>{% endif %}
+        </td>
+        <td>
+          {% for sub in subscriptions_by_client.get(client.id, []) %}
+          <a class="service-link" href="#suscripcion-{{ sub.id }}">{{ sub.provider }} · #{{ sub.id }}</a>
+          {% else %}<span class="muted-copy">Sin asignar</span>{% endfor %}
+        </td>
+        <td>{% if client.is_active %}<span class="pill pill-green">Activo</span>{% else %}<span class="pill pill-red">Desactivado</span>{% endif %}</td>
+        <td>
+          <div class="action-stack">
+            <form method="post" action="/admin/clients/{{ client.id }}/edit" class="inline-edit">
+              <input type="hidden" name="csrf" value="{{ csrf_token }}">
+              <input name="full_name" value="{{ client.full_name }}" minlength="2" maxlength="160" required aria-label="Nombre">
+              {{ phone_input(client.phone) }}
+              <button class="button button-quiet button-small" type="submit">Guardar</button>
+            </form>
+            <form method="post" action="/admin/clients/{{ client.id }}/toggle">
+              <input type="hidden" name="csrf" value="{{ csrf_token }}">
+              <button class="button button-quiet button-small" type="submit">{% if client.is_active %}Desactivar{% else %}Activar{% endif %}</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  {% else %}<div class="empty-state compact"><span>No hay clientes registrados todavía.</span></div>{% endif %}
+</section>
+{% include "_admin_subscriptions.html" %}
+<section class="card history-card"><div class="section-heading"><div><p class="eyebrow">OPERACIONES</p><h2>Historial de solicitudes</h2></div><span class="record-count">Últimas {{ requests|length }}</span></div>
+  {% if requests %}<div class="table-wrap"><table><thead><tr><th>Cliente / solicitud</th><th>Suscripción</th><th>Creada</th><th>Estado y nota al cliente</th></tr></thead><tbody>{% for item in requests %}<tr><td><strong>{{ item.customer.full_name }}</strong><small>{{ item.summary }}</small><small>#{{ item.id }}</small></td><td>{% if item.subscription.is_archived %}<a href="/admin/historico#suscripcion-{{ item.subscription_id }}">Ver en Histórico</a>{% else %}{{ item.subscription.provider }} · #{{ item.subscription_id }}{% endif %}</td><td>{{ item.created_at.strftime('%d/%m/%Y %H:%M') }}</td><td><form method="post" action="/admin/requests/{{ item.id }}/update" class="request-update"><input type="hidden" name="csrf" value="{{ csrf_token }}"><select name="status"><option value="pending" {% if item.status == 'pending' %}selected{% endif %}>Pendiente</option><option value="admin_review" {% if item.status == 'admin_review' %}selected{% endif %}>Revisión admin.</option><option value="completed" {% if item.status == 'completed' %}selected{% endif %}>Completada</option><option value="closed" {% if item.status == 'closed' %}selected{% endif %}>Cerrada</option></select><textarea name="admin_note" rows="2" maxlength="1000" placeholder="Nota visible al cliente">{{ item.admin_note or '' }}</textarea><button class="button button-quiet button-small" type="submit">Actualizar</button></form></td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state compact"><span>Aún no hay solicitudes que revisar.</span></div>{% endif %}
+</section>
+<p class="admin-footnote">Desactivar un registro conserva su historial. El portal nunca almacena ni muestra códigos de verificación.</p>
+{% endblock %}

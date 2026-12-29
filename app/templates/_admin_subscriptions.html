@@ -1,0 +1,83 @@
+{% from "subscription_fields.html" import customer_select, period_fields, sub_status, service_tabs %}
+<section class="card history-card" id="suscripciones">
+  <div class="section-heading subscription-heading">
+    <div>
+      <p class="eyebrow">{{ 'Pausadas y vencidas' if historical else 'Activas y programadas' }}</p>
+      <h2>Suscripciones <span class="heading-count">{{ subscriptions|length }}</span></h2>
+    </div>
+    {% if not historical %}
+    <a href="/admin/historico" class="button button-quiet history-link">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 3 6.7M3 5v7h6m3-5v5l3 2"/></svg>
+      Histórico
+    </a>
+    {% endif %}
+  </div>
+  {% call(group) service_tabs(providers, subscriptions) %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Cuenta</th><th>Cliente</th><th>Inicio y pago</th><th>Vencimiento</th><th>Estado</th><th>Administrar</th></tr></thead>
+      <tbody>
+      {% for sub in group %}
+        <tr id="suscripcion-{{ sub.id }}">
+          <td>
+            {% if sub.provider == 'Netflix' %}<span class="provider-icon" aria-hidden="true"></span>{% endif %}
+            <strong>{{ sub.provider }}</strong>
+            {% if sub.provider == 'Flujo TV' %}
+              {% if sub.account_username %}<small class="account-email">{{ sub.account_username }}</small>
+              {% else %}<small class="pending-phone">Falta usuario</small>{% endif %}
+            {% elif sub.account_email %}<small class="account-email">{{ sub.account_email }}</small>
+            {% else %}<small class="pending-phone">Falta correo</small>{% endif %}
+            <small>#{{ sub.id }}{% if sub.account_label != sub.provider %} · {{ sub.account_label }}{% endif %}</small>
+          </td>
+          <td>
+            {% if sub.customer %}{{ sub.customer.full_name }}<small>{{ sub.customer.phone or 'Sin celular' }}</small>
+            {% else %}<span class="muted-copy">Sin asignar</span>{% endif %}
+          </td>
+          <td>
+            {% if sub.start_date %}{{ sub.start_date.strftime('%d/%m/%Y') }}
+            <small>{{ sub.months_paid }} {{ 'mes' if sub.months_paid == 1 else 'meses' }}</small>
+            {% else %}<span class="muted-copy">Sin registrar</span>{% endif %}
+          </td>
+          <td>{{ sub.expires_at.strftime('%d/%m/%Y') if sub.expires_at else 'Sin fecha' }}</td>
+          <td>{{ sub_status(sub) }}</td>
+          <td class="manage-subscription">
+            <details>
+              <summary>{{ 'Editar período' if sub.status == 'Vencida' else 'Editar' }}</summary>
+              <form method="post" action="/admin/subscriptions/{{ sub.id }}/edit" class="form-stack" data-subscription>
+                <input type="hidden" name="csrf" value="{{ csrf_token }}">
+                <label>Cuenta
+                  <select name="provider" required>
+                    {% for provider in providers %}
+                    <option value="{{ provider }}" {% if sub.provider == provider %}selected{% endif %}>{{ provider }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                {% set is_flujo = sub.provider == 'Flujo TV' %}
+                <label>
+                  <span data-account-label>{{ 'Usuario de Flujo TV' if is_flujo else 'Correo de la cuenta' }}</span>
+                  <input data-account-input type="{{ 'text' if is_flujo else 'email' }}"
+                         name="{{ 'account_username' if is_flujo else 'account_email' }}"
+                         value="{{ (sub.account_username if is_flujo else sub.account_email) or '' }}" required
+                         maxlength="{{ 120 if is_flujo else 254 }}" autocomplete="off" spellcheck="false"
+                         placeholder="{{ 'Nombre de usuario' if is_flujo else 'cuenta@ejemplo.com' }}">
+                </label>
+                {{ customer_select(clients, sub.customer_id) }}
+                {{ period_fields(sub.start_date or '', sub.months_paid or '', not sub.start_date, sub.expires_at) }}
+                <button class="button button-primary button-small" type="submit">Guardar cambios</button>
+              </form>
+            </details>
+            {% if sub.status != 'Vencida' %}
+            <form method="post" action="/admin/subscriptions/{{ sub.id }}/toggle" class="toggle-form">
+              <input type="hidden" name="csrf" value="{{ csrf_token }}">
+              <button class="button button-quiet button-small" type="submit">{{ 'Desactivar' if sub.is_active else 'Activar' }}</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endcall %}
+</section>
+<script src="/static/js/subscriptions.js" defer></script>

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "phone.html" import phone_input %}
+{% block title %}Iniciar sesión{% endblock %}
+{% block content %}
+<section class="login-layout">
+  <div class="login-aside">
+    <picture class="login-logo">
+      <source media="(prefers-color-scheme: light)" srcset="/static/image/logo-fondo-blanco.jpeg">
+      <img src="/static/image/logo-fondo-negro.jpeg" alt="Medeiros Servicios Digitales" width="1024" height="1024">
+    </picture>
+    <span class="logo-caption" aria-hidden="true">Servicios Digitales</span>
+  </div>
+  <div class="card login-card">
+    <p class="eyebrow">{% if admin_login %}Administración{% else %}Portal de clientes{% endif %}</p>
+    <h1>Iniciar sesión</h1>
+    <p class="subheading">{% if admin_login %}Gestiona clientes, suscripciones y solicitudes.{% else %}Ingresa tu celular para consultar tus suscripciones.{% endif %}</p>
+    {% if error %}<div class="notice notice-error" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" action="/login" class="form-stack">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      {% if admin_login %}
+      <label>Correo del administrador<input type="email" name="email" autocomplete="username" required maxlength="255"></label>
+      <label>Contraseña<input type="password" name="password" placeholder="Tu contraseña" autocomplete="current-password" required maxlength="256"></label>
+      {% else %}
+      <label>Número de celular{{ phone_input(autocomplete='tel') }}</label>
+      {% endif %}
+      <button class="button button-primary" type="submit">Iniciar sesión</button>
+    </form>
+    <div class="login-switch">
+      {% if admin_login %}<a href="/login">Volver al acceso de clientes</a>
+      {% else %}<a href="/login?admin=true">Acceso de administrador</a>{% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}

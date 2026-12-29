@@ -1,0 +1,53 @@
+{% macro customer_select(clients, current_id=none) %}
+<label>Asignar cliente
+  <select name="customer_id">
+    <option value="">Sin asignar</option>
+    {% for client in clients if client.is_active or client.id == current_id %}
+    <option value="{{ client.id }}" {% if client.id == current_id %}selected{% endif %}>{{ client.full_name }} · {{ client.phone or 'Sin celular' }}{% if not client.is_active %} (inactivo){% endif %}</option>
+    {% endfor %}
+  </select>
+</label>
+{% endmacro %}
+
+{% macro period_fields(start='', months='', legacy=false, expiry=none) %}
+<div class="form-pair period-fields">
+  <label>Fecha de inicio
+    <input type="date" name="start_date" value="{{ start }}" min="1000-01-01" max="9999-12-31" {% if not legacy %}required{% endif %}>
+  </label>
+  <label>Meses pagados
+    <input type="number" name="months_paid" value="{{ months }}" min="1" step="1" inputmode="numeric" {% if not legacy %}required{% endif %}>
+  </label>
+</div>
+<div class="expiry-preview">
+  <span>Vencimiento</span>
+  <output aria-live="polite">{{ expiry.strftime('%d/%m/%Y') if expiry else 'Sin calcular' }}</output>
+</div>
+{% if legacy %}<p class="fine-print">Deja ambos campos en blanco para conservar el vencimiento anterior.</p>{% endif %}
+{% endmacro %}
+
+{% macro sub_status(subscription) %}
+{% set status = subscription.status %}
+<span class="pill {{ {'Activa':'pill-green','Programada':'pill-blue','Vencida':'pill-amber','Pausada':'pill-red'}[status] }}">{{ status }}</span>
+{% endmacro %}
+
+{% macro service_tabs(providers, subscriptions) %}
+<div class="service-tabs" data-service-tabs>
+  <nav role="tablist" aria-label="Suscripciones por servicio">
+    {% for provider, key in providers.items() %}
+    {% set count = subscriptions|selectattr('provider', 'equalto', provider)|list|length %}
+    <a role="tab" id="tab-{{ key }}" href="#servicio-{{ key }}" aria-controls="servicio-{{ key }}" data-count="{{ count }}">
+      {{ provider }} <span>{{ count }}</span>
+    </a>
+    {% endfor %}
+  </nav>
+  {% for provider, key in providers.items() %}
+  {% set group = subscriptions|selectattr('provider', 'equalto', provider)|list %}
+  <div id="servicio-{{ key }}" role="tabpanel" aria-labelledby="tab-{{ key }}" tabindex="0">
+    <noscript><h3>{{ provider }}</h3></noscript>
+    {% if group %}{{ caller(group) }}
+    {% else %}<div class="empty-state compact">No hay suscripciones de {{ provider }}.</div>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+<script src="/static/js/service-tabs.js" defer></script>
+{% endmacro %}

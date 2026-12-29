@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f1015">
+  <title>{% block title %}Portal{% endblock %} · {{ request.app.title }}</title>
+  <link rel="icon" type="image/jpeg" href="/static/image/logo-fondo-blanco.jpeg">
+  <link rel="stylesheet" href="/static/css/site.css">
+</head>
+<body{% if user is not defined %} class="guest"{% endif %}>
+  {% if user is defined %}
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/dashboard" aria-label="Medeiros Servicios Digitales">
+        <span class="brand-mark"><img src="/static/image/logo-fondo-negro.jpeg" alt=""></span>
+        <span class="wordmark">MEDEIROS<small>Servicios Digitales</small></span>
+      </a>
+      <nav class="top-actions" aria-label="Cuenta">
+        <span class="user-chip">{{ user.full_name }}</span>
+        <form method="post" action="/logout">
+          <input type="hidden" name="csrf" value="{{ csrf_token }}">
+          <button class="link-button" type="submit">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m5-13 5 5-5 5M9 12h11"/></svg>
+            Salir
+          </button>
+        </form>
+      </nav>
+    </div>
+  </header>
+  {% endif %}
+  <main class="page-shell">
+    {% if error and user is defined %}<div class="notice notice-error" role="alert">{{ error }}</div>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="site-footer">Medeiros Servicios Digitales · Portal privado de suscripciones</footer>
+</body>
+</html>

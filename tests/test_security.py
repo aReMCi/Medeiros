@@ -1,0 +1,535 @@
+import re
+from datetime import date, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base, get_db
+from app.limiter import limiter
+from app.main import app
+from app.models import Subscription, User, VerificationRequest
+from app.security import hash_password
+
+
+@pytest.fixture
+def portal():
+    limiter.reset()
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    Base.metadata.create_all(engine)
+
+    with TestSession() as db:
+        first = User(
+            phone="71234567",
+            full_name="Cliente Uno",
+            role="customer",
+        )
+        second = User(
+            phone="76543210",
+            full_name="Cliente Dos",
+            role="customer",
+        )
+        admin = User(
+            email="admin@example.test",
+            full_name="Administrador",
+            password_hash=hash_password("admin-test-password"),
+            role="admin",
+        )
+        db.add_all([first, second, admin])
+        db.flush()
+        first_subscription = Subscription(
+            customer_id=first.id,
+            provider="Netflix",
+            account_label="Asignación Uno",
+            plan_label="Plan de prueba",
+            is_active=True,
+        )
+        second_subscription = Subscription(
+            customer_id=second.id,
+            provider="Netflix",
+            account_label="Asignación Dos",
+            plan_label="Plan de prueba",
+            is_active=True,
+        )
+        db.add_all([first_subscription, second_subscription])
+        db.flush()
+        db.add(
+            VerificationRequest(
+                customer_id=second.id,
+                subscription_id=second_subscription.id,
+                status="pending",
+                summary="solicitud privada de otra persona",
+            )
+        )
+        db.commit()
+        first_id = first.id
+        first_subscription_id = first_subscription.id
+
+    def override_get_db():
+        with TestSession() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as client:
+        yield client, TestSession, first_id, first_subscription_id
+    app.dependency_overrides.clear()
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+
+
+def form_csrf(html: str) -> str:
+    match = re.search(r'name="csrf" value="([^"]+)"', html)
+    assert match is not None
+    return match.group(1)
+
+
+def login(client: TestClient, identifier: str = "71234567", password: str = "") -> str:
+    admin = "@" in identifier
+    response = client.get("/login?admin=true" if admin else "/login")
+    token = form_csrf(response.text)
+    response = client.post(
+        "/login",
+        data={"email": identifier, "password": password, "csrf": token} if admin else {"phone": identifier, "csrf": token},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    return form_csrf(client.get("/dashboard").text)
+
+
+def test_dashboard_requires_authentication(portal):
+    client, _, _, _ = portal
+    response = client.get("/dashboard", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+
+
+def test_customer_isolation_and_forged_ids(portal):
+    client, TestSession, first_id, first_subscription_id = portal
+    csrf = login(client)
+
+    dashboard = client.get("/dashboard")
+    assert "Asignación Uno" in dashboard.text
+    assert "Asignación Dos" not in dashboard.text
+    assert "solicitud privada de otra persona" not in dashboard.text
+
+    response = client.post(
+        "/requests",
+        data={
+            "summary": "Necesito soporte con mi acceso",
+            "csrf": csrf,
+            "customer_id": "2",
+            "subscription_id": "2",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    with TestSession() as db:
+        created = db.scalar(
+            select(VerificationRequest).where(
+                VerificationRequest.summary == "Necesito soporte con mi acceso"
+            )
+        )
+        assert created is not None
+        assert created.customer_id == first_id
+        assert created.subscription_id == first_subscription_id
+
+
+def test_customer_cannot_open_admin_panel(portal):
+    client, _, _, _ = portal
+    login(client)
+    response = client.get("/admin", follow_redirects=False)
+    assert response.status_code == 403
+
+
+def test_admin_panel_renders_for_admin(portal):
+    client, _, _, _ = portal
+    login(client, "admin@example.test", "admin-test-password")
+    response = client.get("/admin")
+    assert response.status_code == 200
+    assert "Administración" in response.text
+    assert "71234567" in response.text
+    assert 'name="password"' not in response.text
+    assert 'name="email"' not in response.text
+    assert 'type="tel" name="phone"' in response.text
+    assert 'MEDEIROS' in response.text
+    assert 'logo-fondo-negro.jpeg' in response.text
+
+
+def test_customer_created_and_logged_in_without_password(portal):
+    client, TestSession, _, _ = portal
+    login(client, "admin@example.test", "admin-test-password")
+    csrf = form_csrf(client.get("/admin").text)
+    form = {
+        "full_name": "Cliente Nuevo",
+        "phone": "+591 7123-4567",
+        "csrf": csrf,
+    }
+
+    accepted = client.post(
+        "/admin/clients",
+        data=form,
+        follow_redirects=False,
+    )
+    assert accepted.status_code == 303
+    with TestSession() as db:
+        created = db.scalar(select(User).where(User.phone == "59171234567"))
+        assert created is not None
+        assert created.email is None
+        assert created.password_hash is None
+
+    client.post("/logout", data={"csrf": csrf})
+    login(client, "591 7123 4567")
+    dashboard = client.get("/dashboard").text
+    assert "Cliente Nuevo" in dashboard and "No tiene suscripciones vigentes" in dashboard
+
+
+def test_customer_login_form_and_brand(portal):
+    client, _, _, _ = portal
+    page = client.get("/login")
+    assert 'name="email"' not in page.text and 'type="tel" name="phone"' in page.text
+    assert 'name="password"' not in page.text
+    assert 'Medeiros Servicios Digitales' in page.text
+    for color in ("blanco", "negro"):
+        logo = f"/static/image/logo-fondo-{color}.jpeg"
+        assert logo in page.text
+        assert client.get(logo).headers["content-type"] == "image/jpeg"
+    assert 'name="email"' in client.get("/login?admin=true").text
+    login(client, "7123-4567")
+    assert "Asignación Uno" in client.get("/dashboard").text
+
+
+def test_customer_rejects_invalid_phone_and_duplicates(portal):
+    client, TestSession, first_id, _ = portal
+    csrf = login(client, "admin@example.test", "admin-test-password")
+    form = {"csrf": csrf, "full_name": "Otra persona"}
+    for phone in ["12345", "7123a4567", "1234567890123456", "a@example.test", "7123-4567"]:
+        result = client.post("/admin/clients", data={**form, "phone": phone})
+        assert 'role="alert"' in result.text
+
+    result = client.post(f"/admin/clients/{first_id}/edit", data={**form, "phone": "(7654) 3210"})
+    assert "ya está registrado" in result.text
+    with TestSession() as db:
+        assert db.get(User, first_id).phone == "71234567"
+        assert db.get(User, first_id).full_name == "Cliente Uno"
+        assert len(db.scalars(select(User)).all()) == 3
+
+
+def test_migrated_client_can_be_assigned_phone_without_losing_subscription(portal):
+    client, TestSession, first_id, _ = portal
+    with TestSession() as db:
+        old = db.get(User, first_id)
+        old.email = "old@example.test"
+        old.phone = None
+        db.commit()
+
+    page = client.get("/login")
+    token = form_csrf(page.text)
+    for values in [{"email": "old@example.test"}, {"phone": "old@example.test"}, {"phone": "----"}]:
+        response = client.post("/login", data={**values, "csrf": token})
+        assert response.status_code == 401
+        assert response.text.count('role="alert"') == 1
+
+    csrf = login(client, "admin@example.test", "admin-test-password")
+    page = client.get("/admin")
+    assert "Falta celular" in page.text and "old@example.test" not in page.text
+    result = client.post(f"/admin/clients/{first_id}/edit", data={
+        "full_name": "Cliente Uno", "phone": "7000 1122", "csrf": csrf,
+    })
+    assert "70001122" in result.text and "Falta celular" not in result.text
+    client.post("/logout", data={"csrf": csrf})
+    login(client, "7000-1122")
+    assert "Asignación Uno" in client.get("/dashboard").text
+
+
+def test_updated_phone_replaces_old_access_and_inactive_users_cannot_login(portal):
+    client, TestSession, first_id, _ = portal
+    csrf = login(client, "admin@example.test", "admin-test-password")
+    form = {"csrf": csrf, "phone": "7100-0222", "full_name": "Cliente Uno"}
+    response = client.post(f"/admin/clients/{first_id}/edit", data={**form, "csrf": "invalid"})
+    assert "Formulario invalido" in response.text
+    with TestSession() as db:
+        assert db.get(User, first_id).phone == "71234567"
+    client.post(f"/admin/clients/{first_id}/edit", data=form)
+    client.post("/logout", data={"csrf": csrf})
+    token = form_csrf(client.get("/login").text)
+    credentials = {"phone": "71234567", "csrf": token}
+    assert client.post("/login", data=credentials).status_code == 401
+    csrf = login(client, "71000222")
+    client.post("/logout", data={"csrf": csrf})
+    with TestSession() as db:
+        db.get(User, first_id).is_active = False
+        db.commit()
+    token = form_csrf(client.get("/login").text)
+    assert client.post("/login", data={**credentials, "phone": "71000222", "csrf": token}).status_code == 401
+
+
+def test_multiple_services_in_one_purchase_and_independent_edits(portal):
+    client, TestSession, first_id, existing_id = portal
+    token = login(client, "admin@example.test", "admin-test-password")
+    page = client.get("/admin").text
+    assert 'name="plan_label"' not in page and 'name="account_label"' not in page
+    assert 'name="expires_at"' not in page and 'name="months_paid"' in page
+    for service in ("Netflix", "Disney", "HBO MAX", "Flujo TV"):
+        assert f'name="providers" value="{service}"' in page
+    assert "Cliente Uno · 71234567" in page
+    purchase = {
+        "csrf": token, "customer_id": str(first_id), "providers": ["Disney", "HBO MAX", "Flujo TV", "Disney"],
+        "username_flujo": "tv.demo23", "email_disney": "disney@example.com", "email_hbo": "max@example.com",
+        "start_date": "2028-01-31", "months_paid": "1", "expires_at": "2099-01-01",
+    }
+    result = client.post("/admin/subscriptions", data=purchase)
+    assert result.status_code == 200 and "29/02/2028" in result.text
+    with TestSession() as db:
+        subs = {sub.provider: sub for sub in db.get(User, first_id).subscriptions}
+        assert len(db.get(User, first_id).subscriptions) == 4
+        assert set(subs) == {"Netflix", "Disney", "HBO MAX", "Flujo TV"}
+        assert subs["Netflix"].id == existing_id
+        assert subs["Disney"].account_email == "disney@example.com"
+        assert subs["HBO MAX"].account_email == "max@example.com"
+        assert subs["Flujo TV"].account_email is None
+        assert subs["Flujo TV"].account_username == "tv.demo23"
+        assert subs["Disney"].start_date == date(2028, 1, 31)
+        assert subs["Disney"].expires_at == datetime(2028, 2, 29)
+        assert subs["Disney"].months_paid == 1
+        disney_id = subs["Disney"].id
+        hbo_id = subs["HBO MAX"].id
+    response = client.post(f"/admin/subscriptions/{disney_id}/edit", data={
+        "csrf": token, "provider": "Disney", "customer_id": str(first_id), "account_email": "new@example.com",
+        "start_date": "2028-01-31", "months_paid": "2",
+    })
+    assert "31/03/2028" in response.text
+    with TestSession() as db:
+        assert db.get(Subscription, disney_id).account_email == "new@example.com"
+        assert db.get(Subscription, hbo_id).account_email == "max@example.com"
+        assert db.get(Subscription, disney_id).expires_at == datetime(2028, 3, 31)
+        assert db.get(Subscription, hbo_id).expires_at == datetime(2028, 2, 29)
+
+
+def test_invalid_subscription_does_not_create_partial_records(portal):
+    client, TestSession, first_id, _ = portal
+    token = login(client, "admin@example.test", "admin-test-password")
+    valid = {"csrf": token, "providers": ["Disney"], "customer_id": str(first_id), "email_disney": "d@example.com",
+             "start_date": "2028-01-31", "months_paid": "1"}
+    for change in ({"email_disney": ""}, {"email_disney": "wrong"},
+                   {"providers": ["Netflix", "Disney"]},
+                   {"providers": ["Netflix", "Disney"], "email_netflix": "D@example.com"},
+                   {"providers": []}, {"providers": ["Netflix", "Otro"]}, {"customer_id": "3"},
+                   {"months_paid": "-1"}, {"months_paid": "1.5"}, {"months_paid": "0"},
+                   {"start_date": "2027-02-29"}, {"csrf": "wrong"}):
+        response = client.post("/admin/subscriptions", data={**valid, **change})
+        assert 'role="alert"' in response.text
+    with TestSession() as db:
+        assert len(db.scalars(select(Subscription)).all()) == 2
+
+
+def test_customer_selects_only_owned_current_services(portal):
+    client, TestSession, first_id, _ = portal
+    today = date.today()
+    with TestSession() as db:
+        def service(provider, start, expiry):
+            sub = Subscription(provider=provider, account_label=provider, customer_id=first_id,
+                               start_date=start, months_paid=1, expires_at=datetime.combine(expiry, datetime.min.time()))
+            db.add(sub)
+            db.flush()
+            return sub.id
+
+        current = service("Disney", today, today + timedelta(days=30))
+        future = service("Flujo TV", today + timedelta(days=1), today + timedelta(days=31))
+        expired = service("HBO MAX", today - timedelta(days=30), today)
+        db.commit()
+    csrf = login(client)
+    page = client.get("/dashboard").text
+    assert "Disney" in page and "Programada" not in page and "Vencida" not in page
+    assert "HBO MAX" not in page and "Flujo TV" not in page
+    assert "Plan de prueba" not in page and "Asignación Dos" not in page
+    assert f'<option value="{current}">' in page
+    assert f'<option value="{future}">' not in page and f'<option value="{expired}">' not in page
+    for sub_id in (2, future, expired, current):
+        result = client.post("/requests", data={
+            "csrf": csrf, "summary": "Consulta de mi servicio", "subscription_id": str(sub_id)
+        })
+        if sub_id != current:
+            assert 'role="alert"' in result.text
+    with TestSession() as db:
+        requests = db.scalars(select(VerificationRequest).where(VerificationRequest.customer_id == first_id)).all()
+        assert len(requests) == 1 and requests[0].subscription_id == current
+
+
+def test_assign_existing_service_and_keep_historical_expiry(portal):
+    client, TestSession, first_id, existing_id = portal
+    token = login(client, "admin@example.test", "admin-test-password")
+    with TestSession() as db:
+        date_before = datetime(2029, 9, 23, 17, 30)
+        db.get(Subscription, existing_id).expires_at = date_before
+        db.commit()
+    response = client.post(f"/admin/subscriptions/{existing_id}/edit", data={
+        "csrf": token, "provider": "Netflix", "customer_id": "2", "account_email": "n@example.com", "start_date": "", "months_paid": "",
+    })
+    assert "23/09/2029" in response.text
+    with TestSession() as db:
+        assert db.get(Subscription, existing_id).expires_at == date_before
+        assert len(db.get(User, 2).subscriptions) == 2
+        assert not db.get(User, first_id).subscriptions
+
+
+def test_phone_alone_never_admits_an_administrator(portal):
+    client, TestSession, _, _ = portal
+    with TestSession() as db:
+        admin = db.scalar(select(User).where(User.role == "admin"))
+        admin.phone = "77777777"
+        db.commit()
+    token = form_csrf(client.get("/login?admin=true").text)
+    for fields in ({"phone": "77777777"}, {"email": "admin@example.test"},
+                   {"email": "admin@example.test", "password": "wrong"},
+                   {"email": "admin@example.test", "phone": "71234567"}):
+        assert client.post("/login", data={**fields, "csrf": token}).status_code == 401
+    assert client.get("/admin", follow_redirects=False).status_code == 303
+    login(client, "admin@example.test", "admin-test-password")
+    assert client.get("/admin").status_code == 200
+
+
+def test_service_tabs_and_private_emails(portal):
+    client, TestSession, first_id, _ = portal
+    token = login(client, "admin@example.test", "admin-test-password")
+    response = client.post("/admin/subscriptions", data={
+        "csrf": token, "providers": ["Disney", "Netflix"], "customer_id": str(first_id),
+        "email_netflix": "cine@example.com", "email_disney": "series@example.com",
+        "email_hbo": "ignored@example.com", "start_date": date.today().isoformat(), "months_paid": "4",
+    })
+    assert response.status_code == 200
+    assert "cine@example.com" in response.text and "series@example.com" in response.text
+    assert "ignored@example.com" not in response.text
+    with TestSession() as db:
+        assert len(db.get(User, first_id).subscriptions) == 3
+    client.post("/logout", data={"csrf": token})
+    login(client)
+    dashboard = client.get("/dashboard")
+    assert "cine@example.com" not in dashboard.text and "series@example.com" not in dashboard.text
+    for page, slugs in ((response, ("netflix", "disney", "hbo", "flujo")), (dashboard, ("netflix", "disney"))):
+        assert page.text.count('role="tab"') == len(slugs)
+        for slug in slugs:
+            assert f'aria-controls="servicio-{slug}"' in page.text
+            assert f'id="servicio-{slug}" role="tabpanel"' in page.text
+    assert client.get("/static/js/service-tabs.js").status_code == 200
+
+
+def test_flujo_only_accepts_username_and_email_services_require_address(portal):
+    client, TestSession, first_id, _ = portal
+    token = login(client, "admin@example.test", "admin-test-password")
+    page = client.get("/admin").text
+    assert 'name="username_flujo"' in page and "Usuario de Flujo TV" in page
+    assert 'name="email_flujo"' not in page and "Correo de Flujo TV" not in page
+    form = {"csrf": token, "customer_id": str(first_id), "providers": ["Flujo TV"],
+            "start_date": date.today().isoformat(), "months_paid": "1"}
+    for values in ({"email_flujo": "tv@example.com"}, {"username_flujo": "  "},
+                   {"username_flujo": "tv@example.com"}, {"username_flujo": "x" * 121}):
+        result = client.post("/admin/subscriptions", data={**form, **values})
+        assert 'role="alert"' in result.text
+    for name in ("Netflix", "Disney", "HBO MAX"):
+        response = client.post("/admin/subscriptions", data={
+            **form, "providers": ["Flujo TV", name], "username_flujo": "usuario_tv",
+        })
+        assert f"correo válido para {name}" in response.text
+    with TestSession() as db:
+        assert len(db.get(User, first_id).subscriptions) == 1
+    result = client.post("/admin/subscriptions", data={
+        **form, "username_flujo": "  usuario_tv  ", "email_flujo": "ignored@example.com",
+    })
+    assert "usuario_tv" in result.text and "ignored@example.com" not in result.text
+    with TestSession() as db:
+        servicio = db.scalar(select(Subscription).where(Subscription.provider == "Flujo TV"))
+        assert servicio.account_username == "usuario_tv" and servicio.account_email is None
+    client.post("/logout", data={"csrf": token})
+    login(client)
+    dashboard = client.get("/dashboard").text
+    assert "Flujo TV" in dashboard and "usuario_tv" not in dashboard
+
+
+def test_switch_provider_clears_previous_identifier(portal):
+    client, TestSession, first_id, sub_id = portal
+    csrf = login(client, "admin@example.test", "admin-test-password")
+    url = f"/admin/subscriptions/{sub_id}/edit"
+    form = {"csrf": csrf, "customer_id": str(first_id), "provider": "Flujo TV",
+            "account_email": "unused@example.com"}
+    assert 'role="alert"' in client.post(url, data=form).text
+    result = client.post(url, data={**form, "account_username": "usuario_flujo"})
+    assert "usuario_flujo" in result.text
+    with TestSession() as db:
+        item = db.get(Subscription, sub_id)
+        assert item.account_username == "usuario_flujo" and item.account_email is None
+    form.update(provider="HBO MAX", account_username="usuario_flujo", account_email="")
+    assert 'role="alert"' in client.post(url, data=form).text
+    client.post(url, data={**form, "account_email": "max@example.com"})
+    with TestSession() as db:
+        item = db.get(Subscription, sub_id)
+        assert item.account_username is None and item.account_email == "max@example.com"
+
+
+def test_pause_history_and_reactivate(portal):
+    client, _, _, sub_id = portal
+    token = login(client, "admin@example.test", "admin-test-password")
+    assert 'href="/admin/historico"' in client.get("/admin").text
+    assert "Asignación Uno" not in client.get("/admin/historico").text
+    url = f"/admin/subscriptions/{sub_id}/toggle"
+    page = client.post(url, data={"csrf": token}).text
+    assert "Asignación Uno" not in page and f'href="#suscripcion-{sub_id}"' not in page
+    history = client.get("/admin/historico").text
+    assert "Histórico" in history and "Asignación Uno" in history and "Pausada" in history
+    assert "Asignación Dos" not in history
+    invalid = client.post(f"/admin/subscriptions/{sub_id}/edit", data={"csrf": token, "provider": "Flujo TV"})
+    assert invalid.url.path == "/admin/historico" and "Ingresa el nombre de usuario" in invalid.text
+    client.post("/logout", data={"csrf": token})
+    user_token = login(client)
+    page = client.get("/dashboard").text
+    assert "No tiene suscripciones vigentes" in page
+    assert "Asignación Uno" not in page and 'role="tab"' not in page and 'action="/requests"' not in page
+    assert client.get("/admin/historico").status_code == 403
+    client.post("/logout", data={"csrf": user_token})
+    token = login(client, "admin@example.test", "admin-test-password")
+    assert "Asignación Uno" in client.post(url, data={"csrf": token}).text
+    assert "Asignación Uno" not in client.get("/admin/historico").text
+
+
+def test_expired_and_future_subscriptions_and_support(portal):
+    client, TestSession, first_id, sub_id = portal
+    today = date.today()
+    with TestSession() as db:
+        sub = db.get(Subscription, sub_id)
+        sub.start_date = today - timedelta(days=31)
+        sub.months_paid = 1
+        sub.expires_at = datetime.combine(today, datetime.min.time())
+        db.add(Subscription(provider="Disney", account_label="Programada Disney", customer_id=first_id,
+                            start_date=today + timedelta(days=5), months_paid=1,
+                            expires_at=datetime.combine(today + timedelta(days=35), datetime.min.time())))
+        db.commit()
+    token = login(client, "admin@example.test", "admin-test-password")
+    main = client.get("/admin").text
+    assert "Asignación Uno" not in main and "Programada Disney" in main
+    history = client.get("/admin/historico").text
+    assert "Asignación Uno" in history and "Vencida" in history and "Programada Disney" not in history
+    client.post("/logout", data={"csrf": token})
+    user_token = login(client)
+    dashboard = client.get("/dashboard").text
+    assert "No tiene suscripciones vigentes" in dashboard
+    assert "Disney" not in dashboard and "Asignación Uno" not in dashboard
+    client.post("/logout", data={"csrf": user_token})
+    token = login(client, "admin@example.test", "admin-test-password")
+    result = client.post(f"/admin/subscriptions/{sub_id}/edit", data={
+        "csrf": token, "provider": "Netflix", "customer_id": str(first_id), "account_email": "netflix@example.com",
+        "start_date": today.isoformat(), "months_paid": "2",
+    })
+    assert "Asignación Uno" in result.text and "Asignación Uno" not in client.get("/admin/historico").text
+    client.post("/logout", data={"csrf": token})
+    user_token = login(client)
+    result = client.post("/requests", data={"csrf": user_token, "summary": "Consulta sobre una cuenta"})
+    assert "Consulta sobre una cuenta" in result.text
+    with TestSession() as db:
+        request = db.scalar(select(VerificationRequest).where(VerificationRequest.customer_id == first_id))
+        assert request.subscription_id == sub_id

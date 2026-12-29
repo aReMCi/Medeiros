@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Runtime data and logs
+*.log
+*.db
+*.db-*
+*.sqlite*
+*.sql
+*.sql.gz
+*.pem
+*.key
+.backups/
+coverage.xml
+htmlcov/
+
+# Docker / local database
+mysql-data/
+
+# Only publish the three images referenced by the web app.
+/static/image/*
+!/static/image/logo-fondo-blanco.jpeg
+!/static/image/logo-fondo-negro.jpeg
+!/static/image/netflix.jpeg
