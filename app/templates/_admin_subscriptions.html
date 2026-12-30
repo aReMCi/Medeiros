@@ -3,22 +3,33 @@
   <div class="section-heading subscription-heading">
     <div>
       <p class="eyebrow">{{ 'Pausadas y vencidas' if historical else 'Activas y programadas' }}</p>
-      <h2>Suscripciones <span class="heading-count">{{ subscriptions|length }}</span></h2>
+      <h2 aria-live="polite">Suscripciones <span class="heading-count">{{ subscriptions|length }}</span></h2>
     </div>
     {% if not historical %}
-    <a href="/admin/historico" class="button button-quiet history-link">
-      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 3 6.7M3 5v7h6m3-5v5l3 2"/></svg>
-      Histórico
-    </a>
+    <nav class="subscription-actions" aria-label="Acciones de administración">
+      <a href="#registrar-suscripcion" class="button button-primary">Nueva suscripción</a>
+      <a href="#registrar-cliente" class="button button-quiet">Nuevo cliente</a>
+      <a href="/admin/historico" class="button button-quiet history-link">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 3 6.7M3 5v7h6m3-5v5l3 2"/></svg>
+        Histórico
+      </a>
+    </nav>
     {% endif %}
   </div>
+  {% if subscriptions %}
+  <div class="subscription-search" hidden>
+    <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+    <input type="search" aria-label="Buscar suscripciones por nombre de cliente"
+           placeholder="Buscar por nombre de cliente" autocomplete="off" spellcheck="false">
+  </div>
+  {% endif %}
   {% call(group) service_tabs(providers, subscriptions) %}
   <div class="table-wrap">
     <table>
       <thead><tr><th>Cuenta</th><th>Cliente</th><th>Inicio y pago</th><th>Vencimiento</th><th>Estado</th><th>Administrar</th></tr></thead>
       <tbody>
       {% for sub in group %}
-        <tr id="suscripcion-{{ sub.id }}">
+        <tr id="suscripcion-{{ sub.id }}" data-customer-name="{{ sub.customer.full_name if sub.customer else '' }}">
           <td>
             {% if sub.provider == 'Netflix' %}<span class="provider-icon" aria-hidden="true"></span>{% endif %}
             <strong>{{ sub.provider }}</strong>
@@ -78,6 +89,8 @@
       </tbody>
     </table>
   </div>
+  <div class="empty-state compact" data-filter-empty hidden>No hay coincidencias en este servicio.</div>
   {% endcall %}
 </section>
 <script src="/static/js/subscriptions.js" defer></script>
+<script src="/static/js/admin-search.js" defer></script>

@@ -295,13 +295,75 @@ def test_updated_phone_replaces_old_access_and_inactive_users_cannot_login(porta
     assert client.post("/login", data={**credentials, "phone": "71000222", "csrf": token}).status_code == 401
 
 
+def test_admin_search_uses_assigned_names_and_only_offers_active_clients(portal):
+    client, TestSession, first_id, sub_id = portal
+    with TestSession() as db:
+        db.get(User, first_id).full_name = 'José "Pepe"'
+        other = User(full_name='José "Pepe"', phone="71111111")
+        db.add_all([other, User(full_name="Inactivo", phone="72222222", is_active=False)])
+        db.add(Subscription(provider="Disney", account_label="Sin cliente"))
+        db.commit()
+
+    token = login(client, "admin@example.test", "admin-test-password")
+    page = client.get("/admin").text
+    assert page.index('id="suscripciones"') < page.index("Registrar suscripción") < page.index("Registrar cliente")
+    assert page.index("Historial de solicitudes") < page.index("Directorio")
+    assert 'class="subscription-search"' in page and 'data-customer-name=""' in page
+    name = "José &#34;Pepe&#34;"
+    assert f'id="suscripcion-{sub_id}" data-customer-name="{name}"' in page
+    registration = page.split('id="registrar-suscripcion"', 1)[1].split("</form>", 1)[0]
+    assert 'id="customer-search"' in registration and registration.count('name="customer_id"') == 1
+    assert f'value="{first_id}">{name} · 71234567' in registration
+    assert f'value="{other.id}">{name} · 71111111' in registration
+    assert "Sin asignar" in registration and "Inactivo" not in registration
+    client.post(f"/admin/subscriptions/{sub_id}/toggle", data={"csrf": token})
+    archive = client.get("/admin/historico").text
+    assert 'class="subscription-search"' in archive and f'data-customer-name="{name}"' in archive
+
+
+def test_registration_reuses_saved_emails_by_service_across_customers(portal):
+    client, TestSession, first_id, _ = portal
+    token = login(client, "admin@example.test", "admin-test-password")
+    form = {"csrf": token, "providers": ["Disney"], "email_disney": "series@example.com",
+            "start_date": date.today().isoformat(), "months_paid": "1"}
+    first = client.post("/admin/subscriptions", data={**form, "customer_id": str(first_id)})
+    assert 'list="emails-disney"' in first.text and '<option value="series@example.com">' in first.text
+    with TestSession() as db:
+        disney = db.scalar(select(Subscription).where(Subscription.provider == "Disney"))
+        second = db.scalar(select(User).where(User.phone == "76543210"))
+        disney.is_active = False
+        db.add(Subscription(provider="Netflix", account_label="Pausada", account_email="cine@example.org",
+                            is_active=False))
+        db.commit()
+
+    page = client.get("/admin").text
+    assert f'id="suscripcion-{disney.id}"' not in page
+    assert '<option value="series@example.com">' in page
+    page = client.post("/admin/subscriptions", data={
+        **form, "customer_id": str(second.id), "email_disney": "Series@example.com",
+    }).text
+    disney_list = page.split('<datalist id="emails-disney">')[1].split("</datalist>")[0]
+    netflix_list = page.split('<datalist id="emails-netflix">')[1].split("</datalist>")[0]
+    assert disney_list.count("<option") == 1 and "Series@example.com" in disney_list
+    assert netflix_list.count("<option") == 1 and "cine@example.org" in netflix_list
+    assert "emails-flujo" not in page
+    with TestSession() as db:
+        owners = db.scalars(select(Subscription.customer_id).where(Subscription.provider == "Disney"))
+        assert set(owners) == {first_id, second.id}
+    client.post("/logout", data={"csrf": token})
+    login(client, "76543210")
+    dashboard = client.get("/dashboard").text
+    assert "datalist" not in dashboard and "admin-search.js" not in dashboard
+    assert "series@example.com" not in dashboard.lower() and "cine@example.org" not in dashboard
+
+
 def test_multiple_services_in_one_purchase_and_independent_edits(portal):
     client, TestSession, first_id, existing_id = portal
     token = login(client, "admin@example.test", "admin-test-password")
     page = client.get("/admin").text
     assert 'name="plan_label"' not in page and 'name="account_label"' not in page
     assert 'name="expires_at"' not in page and 'name="months_paid"' in page
-    for service in ("Netflix", "Disney", "HBO MAX", "Flujo TV"):
+    for service in ("Netflix", "Disney", "HBO MAX", "Flujo TV", "YouTube", "Spotify"):
         assert f'name="providers" value="{service}"' in page
     assert "Cliente Uno · 71234567" in page
     purchase = {
@@ -437,7 +499,8 @@ def test_service_tabs_and_private_emails(portal):
     login(client)
     dashboard = client.get("/dashboard")
     assert "cine@example.com" not in dashboard.text and "series@example.com" not in dashboard.text
-    for page, slugs in ((response, ("netflix", "disney", "hbo", "flujo")), (dashboard, ("netflix", "disney"))):
+    admin_tabs = ("netflix", "disney", "hbo", "flujo", "youtube", "spotify")
+    for page, slugs in ((response, admin_tabs), (dashboard, ("netflix", "disney"))):
         assert page.text.count('role="tab"') == len(slugs)
         for slug in slugs:
             assert f'aria-controls="servicio-{slug}"' in page.text
@@ -457,7 +520,7 @@ def test_flujo_only_accepts_username_and_email_services_require_address(portal):
                    {"username_flujo": "tv@example.com"}, {"username_flujo": "x" * 121}):
         result = client.post("/admin/subscriptions", data={**form, **values})
         assert 'role="alert"' in result.text
-    for name in ("Netflix", "Disney", "HBO MAX"):
+    for name in ("Netflix", "Disney", "HBO MAX", "YouTube", "Spotify"):
         response = client.post("/admin/subscriptions", data={
             **form, "providers": ["Flujo TV", name], "username_flujo": "usuario_tv",
         })
@@ -475,6 +538,49 @@ def test_flujo_only_accepts_username_and_email_services_require_address(portal):
     login(client)
     dashboard = client.get("/dashboard").text
     assert "Flujo TV" in dashboard and "usuario_tv" not in dashboard
+
+
+def test_youtube_spotify_registration_edit_and_history(portal):
+    client, TestSession, first_id, original_id = portal
+    token = login(client, "admin@example.test", "admin-test-password")
+    form = {
+        "csrf": token, "customer_id": str(first_id), "providers": ["YouTube", "Spotify"],
+        "start_date": date.today().isoformat(), "months_paid": "2",
+        "email_youtube": "video@example.org", "email_spotify": "music@example.org",
+    }
+    invalid = client.post("/admin/subscriptions", data={**form, "email_spotify": "VIDEO@example.org"})
+    assert "Usa un correo diferente" in invalid.text
+    with TestSession() as db:
+        assert len(db.get(User, first_id).subscriptions) == 1
+
+    page = client.post("/admin/subscriptions", data=form)
+    assert page.url.fragment == "servicio-youtube"
+    for key in ("youtube", "spotify"):
+        assert f'id="account-{key}" name="email_{key}"' in page.text
+        assert form[f"email_{key}"] in page.text
+    with TestSession() as db:
+        subs = {s.provider: s for s in db.get(User, first_id).subscriptions}
+        assert subs["Netflix"].id == original_id
+        assert subs["YouTube"].account_email == "video@example.org"
+        assert subs["Spotify"].account_email == "music@example.org"
+        assert subs["YouTube"].months_paid == subs["Spotify"].months_paid == 2
+        youtube_id = subs["YouTube"].id
+        spotify_id = subs["Spotify"].id
+
+    edited = client.post(f"/admin/subscriptions/{spotify_id}/edit", data={
+        "csrf": token, "customer_id": str(first_id), "provider": "Spotify",
+        "account_email": "radio@example.org", "start_date": form["start_date"], "months_paid": "3",
+    })
+    assert "radio@example.org" in edited.text and "video@example.org" in edited.text
+    client.post(f"/admin/subscriptions/{youtube_id}/toggle", data={"csrf": token})
+    history = client.get("/admin/historico").text
+    assert 'id="servicio-youtube"' in history and 'id="servicio-spotify"' in history
+    assert "video@example.org" in history and "radio@example.org" not in history
+    client.post("/logout", data={"csrf": token})
+    login(client)
+    panel = client.get("/dashboard").text
+    assert 'id="tab-spotify"' in panel and 'id="tab-youtube"' not in panel
+    assert "radio@example.org" not in panel and "video@example.org" not in panel
 
 
 def test_switch_provider_clears_previous_identifier(portal):

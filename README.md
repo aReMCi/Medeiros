@@ -59,13 +59,17 @@ La revisión `0004_service_accounts` es irreversible. Alembic actúa sobre la ba
 
 ## Registrar una o varias suscripciones
 
-En **Administración → Registrar suscripción** marca una o más opciones de **Cuenta**. Para Netflix, Disney y HBO MAX ingresa un correo válido y diferente por servicio para el mismo cliente. Para Flujo TV ingresa solo el nombre de usuario, sin @. Elige un cliente activo o selecciona **Sin asignar**. Un cliente que ya tenga una cuenta también aparecerá en la lista.
+En **Administración**, pulsa **Nueva suscripción** y marca una o más opciones de **Cuenta**. Para Netflix, Disney, HBO MAX, YouTube y Spotify ingresa un correo válido y diferente por servicio para el mismo cliente. Para Flujo TV ingresa solo el nombre de usuario, sin @.
+
+Al abrir el campo de correo puedes elegir una dirección que ya esté guardada en una suscripción de ese servicio, incluidas las del **Histórico**. También puedes escribir una dirección nueva. Solo los administradores ven estas sugerencias.
+
+En **Asignar cliente**, escribe parte del nombre o del celular y elige una coincidencia. Si hay nombres repetidos, verifica el celular. Puedes usar las flechas y pulsar **Enter** para seleccionar. Si dejas el campo en blanco, la suscripción queda **Sin asignar**.
 
 Indica **Fecha de inicio** y **Meses pagados**. El formulario muestra el vencimiento y el servidor vuelve a calcularlo al guardar. Cada servicio seleccionado crea un registro independiente con ese período. Para usar distintos períodos, registra los servicios por separado o abre **Editar** en la fila que quieras modificar. Puedes desactivar uno y mantener los demás.
 
 Se suman meses naturales desde la fecha inicial. El 31 de enero de 2027 más un mes da el 28 de febrero y más dos meses da el 31 de marzo. Una suscripción programada se activa en la fecha de inicio y vence al comenzar la fecha calculada, según el calendario del servidor.
 
-**Suscripciones** muestra las cuentas activas y programadas en pestañas por servicio. Las programadas aparecen en el panel del cliente a partir de la fecha de inicio.
+**Suscripciones** muestra las cuentas activas y programadas en pestañas por servicio. Las programadas aparecen en el panel del cliente a partir de la fecha de inicio. Escribe parte del nombre de un cliente para filtrar todas las pestañas y ver cuántas coincidencias hay en cada servicio. Borra la búsqueda para volver a ver todas las cuentas. El mismo filtro está disponible en **Histórico**.
 
 El botón **Histórico** abre `/admin/historico`. Allí aparecen las suscripciones desactivadas y vencidas. Usa **Activar** para reanudar una pausada o **Editar período** para renovar una vencida. Cuando la suscripción esté habilitada y tenga un período vigente o futuro, volverá al listado principal. Cada suscripción conserva su registro original.
 

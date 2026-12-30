@@ -4,7 +4,14 @@ from datetime import date, datetime
 from email_validator import EmailNotValidError, validate_email
 
 FLUJO = "Flujo TV"
-PROVIDERS = {"Netflix": "netflix", "Disney": "disney", "HBO MAX": "hbo", FLUJO: "flujo"}
+PROVIDERS = {
+    "Netflix": "netflix",
+    "Disney": "disney",
+    "HBO MAX": "hbo",
+    FLUJO: "flujo",
+    "YouTube": "youtube",
+    "Spotify": "spotify",
+}
 
 
 def service_account(provider: str, value: str) -> str:

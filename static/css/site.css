@@ -342,13 +342,39 @@ td input:not([type=checkbox],[type=hidden]), td textarea, td select { padding: 8
 }
 
 /* Service accounts */
-.form-stack .service-account[hidden], .service-tabs [hidden] { display: none; }
+.form-stack .service-account[hidden], .suggestion-field label[hidden], .service-tabs [hidden] { display: none; }
 .provider-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .provider-options label { justify-content: flex-start; padding: 0 14px; gap: 10px; }
-.admin-grid { align-items: start; }
+.admin-grid { align-items: start; margin-top: 22px; }
+.admin-form-card { scroll-margin-top: 16px; }
+.subscription-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.subscription-actions .button {
+  display: inline-flex; justify-content: center; align-items: center;
+  font-size: .92rem; padding: 9px 13px; text-align: center; text-decoration: none;
+}
+.subscription-search { position: relative; margin-bottom: 14px; }
+.subscription-search svg {
+  position: absolute; top: 50%; left: 14px; transform: translateY(-50%);
+  width: 20px; height: 20px; color: var(--muted); pointer-events: none;
+}
+.subscription-search input[type=search] { padding-left: 43px; }
+.suggestion-field { position: relative; min-width: 0; }
+.suggestion-field [role=listbox] {
+  position: absolute; top: calc(100% + 5px); inset-inline: 0; z-index: 2;
+  margin: 0; padding: 4px; max-height: min(15rem, 36vh); overflow-y: auto;
+  list-style: none; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: var(--shadow);
+}
+.suggestion-field [role=option] {
+  padding: 10px; border-radius: 8px; cursor: pointer; overflow-wrap: anywhere;
+}
+.suggestion-field [role=option]:hover, .suggestion-field [aria-selected=true] {
+  background: var(--blue-bg); color: var(--accent);
+}
+.suggestion-field [aria-disabled=true] { pointer-events: none; color: var(--muted); }
 .service-tabs [role=tablist] {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px;
   padding: 6px;
   border-radius: 14px;
@@ -369,7 +395,13 @@ td input:not([type=checkbox],[type=hidden]), td textarea, td select { padding: 8
 .service-tabs [role=tabpanel] { scroll-margin-top: 104px; }
 td .account-email { color: var(--text); overflow-wrap: anywhere; }
 .subscription-card .service-tabs [role=tablist] { grid-template-columns: repeat(2,minmax(0,1fr)); }
+@media (max-width: 1000px) {
+  .service-tabs [role=tablist] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 700px) {
+  .subscription-actions { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .subscription-actions .button-primary { grid-column: 1 / -1; }
+  .subscription-actions .button { padding-inline: 4px; }
   .service-tabs [role=tablist] { grid-template-columns: repeat(2,minmax(0, 1fr)); }
   .service-tabs [role=tab] { font-size: .87rem; gap: 6px; padding: 6px 2px; }
 }

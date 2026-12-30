@@ -3,7 +3,7 @@
   <select name="customer_id">
     <option value="">Sin asignar</option>
     {% for client in clients if client.is_active or client.id == current_id %}
-    <option value="{{ client.id }}" {% if client.id == current_id %}selected{% endif %}>{{ client.full_name }} · {{ client.phone or 'Sin celular' }}{% if not client.is_active %} (inactivo){% endif %}</option>
+    <option value="{{ client.id }}"{% if client.id == current_id %} selected{% endif %}>{{ client.full_name }} · {{ client.phone or 'Sin celular · ID ' ~ client.id }}{% if not client.is_active %} (inactivo){% endif %}</option>
     {% endfor %}
   </select>
 </label>

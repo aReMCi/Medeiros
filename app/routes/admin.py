@@ -3,7 +3,7 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import ScalarResult, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from starlette.status import HTTP_303_SEE_OTHER
@@ -53,20 +53,20 @@ def save_client(db: Session, admin: User, client: User, phone: str, full_name: s
     return RedirectResponse("/admin", status_code=HTTP_303_SEE_OTHER)
 
 
-def subscription_list(db: Session, *, historical: bool) -> list[Subscription]:
-    records = db.scalars(
+def subscription_records(db: Session) -> ScalarResult[Subscription]:
+    return db.scalars(
         select(Subscription).options(joinedload(Subscription.customer)).order_by(Subscription.id.desc())
     )
-    return [sub for sub in records if sub.is_archived == historical]
 
 
 @router.get("/historico")
 def history(request: Request, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
     clients = db.scalars(select(User).where(User.role == "customer").order_by(User.full_name)).all()
+    subscriptions = [sub for sub in subscription_records(db) if sub.is_archived]
     return templates(request).TemplateResponse(
         request=request,
         name="historico.html",
-        context={"user": admin, "clients": clients, "subscriptions": subscription_list(db, historical=True),
+        context={"user": admin, "clients": clients, "subscriptions": subscriptions,
                  "providers": PROVIDERS, "historical": True, "csrf_token": csrf_token(request),
                  "error": request.query_params.get("error")},
     )
@@ -75,7 +75,15 @@ def history(request: Request, admin: User = Depends(admin_user), db: Session = D
 @router.get("")
 def dashboard(request: Request, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
     clients = db.scalars(select(User).where(User.role == "customer").order_by(User.full_name)).all()
-    subscriptions = subscription_list(db, historical=False)
+    subscriptions = []
+    saved_emails: dict[str, dict[str, str]] = {provider: {} for provider in PROVIDERS if provider != FLUJO}
+    for sub in subscription_records(db):
+        # Keep the most recent spelling, including accounts from the archive.
+        email = (sub.account_email or "").strip()
+        if email and sub.provider in saved_emails:
+            saved_emails[sub.provider].setdefault(email.casefold(), email)
+        if not sub.is_archived:
+            subscriptions.append(sub)
     by_client: dict[int, list[Subscription]] = {}
     for sub in reversed(subscriptions):
         if sub.customer_id is not None:
@@ -91,7 +99,7 @@ def dashboard(request: Request, admin: User = Depends(admin_user), db: Session =
         name="admin.html",
         context={"user": admin, "clients": clients, "subscriptions": subscriptions,
                  "providers": PROVIDERS, "today": date.today().isoformat(), "historical": False,
-                 "subscriptions_by_client": by_client,
+                 "subscriptions_by_client": by_client, "saved_emails": saved_emails,
                  "requests": requests, "csrf_token": csrf_token(request),
                  "error": request.query_params.get("error")},
     )

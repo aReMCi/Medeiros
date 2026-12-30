@@ -14,8 +14,8 @@ for (const root of document.querySelectorAll("[data-service-tabs]")) {
   function fromLocation() {
     const target = document.getElementById(location.hash.slice(1));
     const index = target ? panels.findIndex(panel => panel.contains(target)) : -1;
-    show(index < 0 ? fallback : index);
     if (index >= 0) {
+      show(index);
       const destination = target === panels[index] ? root : target;
       destination.scrollIntoView({block: "nearest"});
     }
@@ -43,5 +43,6 @@ for (const root of document.querySelectorAll("[data-service-tabs]")) {
     });
   });
   window.addEventListener("hashchange", fromLocation);
+  show(fallback);
   fromLocation();
 }

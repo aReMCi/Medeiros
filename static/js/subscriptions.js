@@ -31,7 +31,7 @@ for (const form of document.querySelectorAll("form[data-subscription]")) {
       const addresses = new Set();
       for (const choice of choices) {
         const input = document.getElementById(choice.getAttribute("aria-controls"));
-        input.closest("label").hidden = !choice.checked;
+        input.closest(".service-account").hidden = !choice.checked;
         input.disabled = !choice.checked;
         input.required = choice.checked;
         input.setCustomValidity("");
