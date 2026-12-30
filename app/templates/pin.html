@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% from "pin_fields.html" import pin_input %}
+{% block title %}Cambiar PIN{% endblock %}
+{% block content %}
+<section class="card pin-card">
+  <p class="eyebrow">Acceso a Medeiros</p>
+  <h1>Cambiar PIN</h1>
+  <p class="subheading">Al guardar, tu PIN anterior dejará de funcionar y las demás sesiones se cerrarán.</p>
+  <form method="post" action="/pin" class="form-stack">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    {{ pin_input("current_pin", "PIN actual") }}
+    {{ pin_input("new_pin", "Nuevo PIN de 6 dígitos", "new-password") }}
+    {{ pin_input("confirm_pin", "Repite el nuevo PIN", "new-password") }}
+    <p class="fine-print">Evita números fáciles de adivinar, como tu fecha de nacimiento o los últimos dígitos de tu celular.</p>
+    <button class="button button-primary" type="submit">Guardar nuevo PIN</button>
+    <a href="/dashboard">Cancelar</a>
+  </form>
+</section>
+{% endblock %}

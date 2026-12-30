@@ -2,6 +2,7 @@ import re
 from datetime import date, datetime, timedelta
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.exc import OperationalError
@@ -11,8 +12,11 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base, get_db
 from app.limiter import limiter
 from app.main import app
-from app.models import Subscription, User, VerificationRequest
+from app.models import AuditEvent, CustomerPin, Subscription, User, VerificationRequest, utcnow
+from app.pins import MAX_FAILURES, matches_pin, set_pin
 from app.security import hash_password
+
+CUSTOMER_PIN = "018326"
 
 
 @pytest.fixture
@@ -37,6 +41,8 @@ def portal():
             full_name="Cliente Dos",
             role="customer",
         )
+        set_pin(first, CUSTOMER_PIN)
+        set_pin(second, CUSTOMER_PIN)
         admin = User(
             email="admin@example.test",
             full_name="Administrador",
@@ -91,13 +97,13 @@ def form_csrf(html: str) -> str:
     return match.group(1)
 
 
-def login(client: TestClient, identifier: str = "71234567", password: str = "") -> str:
+def login(client: TestClient, identifier: str = "71234567", password: str = "", *, pin: str = CUSTOMER_PIN) -> str:
     admin = "@" in identifier
     response = client.get("/login?admin=true" if admin else "/login")
     token = form_csrf(response.text)
     response = client.post(
         "/login",
-        data={"email": identifier, "password": password, "csrf": token} if admin else {"phone": identifier, "csrf": token},
+        data={"email": identifier, "password": password, "csrf": token} if admin else {"phone": identifier, "pin": pin, "csrf": token},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -163,7 +169,24 @@ def test_admin_panel_renders_for_admin(portal):
     assert 'logo-fondo-negro.jpeg' in response.text
 
 
-def test_customer_created_and_logged_in_without_password(portal):
+def test_pin_receipt_supports_old_server_context_and_hides_empty_copy_button():
+    template = app.state.templates.get_template("pin_issued.html")
+    context = {
+        "request": Request({"type": "http", "app": app}),
+        "user": User(full_name="Administrador"),
+        "client": User(id=10, full_name="Cliente", phone="70000000"),
+        "csrf_token": "test",
+    }
+    legacy = template.render(**context, temporary_pin="000172")
+    assert 'id="issued-pin">000172<' in legacy and 'id="copy-pin"' in legacy
+    assert "<h1>PIN temporal</h1>" in legacy and "versión anterior" in legacy
+    for fields in ({}, {"issued_pin": None}, {"issued_pin": ""}, {"issued_pin": "12345"}, {"issued_pin": "••••••"}):
+        html = template.render(**context, **fields)
+        assert "No se pudo mostrar el PIN" in html
+        assert 'id="copy-pin"' not in html and "pin-receipt.js" not in html
+
+
+def test_customer_created_with_permanent_pin_and_direct_repeat_login(portal):
     client, TestSession, _, _ = portal
     login(client, "admin@example.test", "admin-test-password")
     csrf = form_csrf(client.get("/admin").text)
@@ -178,17 +201,149 @@ def test_customer_created_and_logged_in_without_password(portal):
         data=form,
         follow_redirects=False,
     )
-    assert accepted.status_code == 303
+    assert accepted.status_code == 200
+    assert "no-store" in accepted.headers["cache-control"]
+    assert "<h1>PIN permanente</h1>" in accepted.text and 'id="copy-pin"' in accepted.text
+    generated = re.search(r'id="issued-pin">([0-9]{6})<', accepted.text).group(1)
+    assert generated not in str(accepted.url)
+    assert "issued-pin" not in client.get("/admin").text
+    assert "issued-pin" not in client.post("/admin/clients", data=form).text
     with TestSession() as db:
         created = db.scalar(select(User).where(User.phone == "59171234567"))
         assert created is not None
         assert created.email is None
         assert created.password_hash is None
+        assert matches_pin(created.pin, generated)
+        assert created.pin.pin_hash.startswith("$argon2") and created.pin.expires_at is None
+        assert not created.pin.claimed
+        version = created.pin.version
 
     client.post("/logout", data={"csrf": csrf})
-    login(client, "591 7123 4567")
-    dashboard = client.get("/dashboard").text
-    assert "Cliente Nuevo" in dashboard and "No tiene suscripciones vigentes" in dashboard
+    for _ in range(2):
+        form = {"csrf": form_csrf(client.get("/login").text), "phone": "591 7123 4567", "pin": generated}
+        response = client.post("/login", data=form, follow_redirects=False)
+        assert response.status_code == 303 and response.headers["location"] == "/dashboard"
+        dashboard = client.get("/dashboard")
+        assert "Cliente Nuevo" in dashboard.text and "No tiene suscripciones vigentes" in dashboard.text
+        assert 'href="/pin"' in dashboard.text
+        client.post("/logout", data={"csrf": form_csrf(dashboard.text)})
+    with TestSession() as db:
+        saved = db.get(CustomerPin, created.id)
+        assert saved.version == version and saved.is_permanent
+        assert matches_pin(saved, generated)
+        events = db.scalars(select(AuditEvent.action).where(AuditEvent.entity_id == created.id)).all()
+        assert events.count("login") == 2 and "pin_issued" in events and "pin_changed" not in events
+
+
+def test_customer_login_requires_six_ascii_digits_and_locks_after_five_failures(portal):
+    client, TestSession, first_id, _ = portal
+    form = {"csrf": form_csrf(client.get("/login").text), "phone": "71234567"}
+    for fields in ({}, {"pin": "18326"}, {"pin": "01832a"}, {"pin": "０１８３２６"}, {"pin": "0018326"}):
+        assert client.post("/login", data={**form, **fields}).status_code == 401
+    with TestSession() as db:
+        assert db.get(CustomerPin, first_id).failed_attempts == 0
+    limiter.reset()
+    for _ in range(MAX_FAILURES):
+        result = client.post("/login", data={**form, "pin": "888888"})
+        assert result.status_code == 401
+    assert client.post("/login", data={**form, "pin": CUSTOMER_PIN}).status_code == 401
+    assert client.get("/dashboard").url.path == "/login"
+    with TestSession() as db:
+        pin = db.get(CustomerPin, first_id)
+        assert pin.failed_attempts == 5 and pin.locked_until > utcnow() + timedelta(minutes=14)
+        pin.locked_until = utcnow() - timedelta(seconds=1)
+        db.commit()
+    login(client)
+    with TestSession() as db:
+        pin = db.get(CustomerPin, first_id)
+        assert not pin.failed_attempts and pin.locked_until is None
+
+
+def test_existing_customer_needs_admin_issuance_and_keeps_leading_zeroes(portal, monkeypatch):
+    client, TestSession, first_id, sub_id = portal
+    with TestSession() as db:
+        db.delete(db.get(CustomerPin, first_id))
+        db.commit()
+    form = {"csrf": form_csrf(client.get("/login").text), "phone": "71234567", "pin": CUSTOMER_PIN}
+    assert client.post("/login", data=form).status_code == 401
+    assert client.post("/pin", data={**form, "new_pin": CUSTOMER_PIN, "confirm_pin": CUSTOMER_PIN}).url.path == "/login"
+    token = login(client, "admin@example.test", "admin-test-password")
+    assert "Generar PIN" in client.get("/admin").text
+    url = f"/admin/clients/{first_id}/pin"
+    form = {"csrf": token, "version": 0}
+    assert "issued-pin" not in client.post(url, data={**form, "csrf": "bad"}).text
+    monkeypatch.setattr("app.pins.secrets.randbelow", lambda size: 172)
+    result = client.post(url, data=form)
+    assert 'id="issued-pin">000172<' in result.text
+    assert "ya cambió" in client.post(url, data=form).text
+    assert "000172" not in client.get("/admin").text
+    with TestSession() as db:
+        assert db.get(Subscription, sub_id).customer_id == first_id
+        assert db.get(CustomerPin, first_id).is_permanent
+    assert "PIN permanente" in client.get("/admin").text
+    client.post("/logout", data={"csrf": token})
+    future = utcnow() + timedelta(days=365)
+    monkeypatch.setattr("app.pins.utcnow", lambda: future)
+    login(client, pin="000172")
+    assert "Asignación Uno" in client.get("/dashboard").text
+
+
+def test_pin_reset_admin_only_revokes_sessions_and_issues_different_permanent_pin(portal, monkeypatch):
+    client, TestSession, first_id, _ = portal
+    url = f"/admin/clients/{first_id}/pin"
+    csrf = login(client)
+    assert client.post(url, data={"csrf": csrf, "version": 1}).status_code == 403
+    with TestClient(app) as admin:
+        token = login(admin, "admin@example.test", "admin-test-password")
+        # The first random draw matches the old PIN. A reset must pick a different value.
+        draws = iter([int(CUSTOMER_PIN), 813927])
+        monkeypatch.setattr("app.pins.secrets.randbelow", lambda size: next(draws))
+        result = admin.post(url, data={"csrf": token, "version": 1})
+        assert 'id="issued-pin">813927<' in result.text
+        assert client.get("/dashboard").url.path == "/login"
+        form = {"csrf": form_csrf(client.get("/login").text), "phone": "71234567", "pin": CUSTOMER_PIN}
+        assert client.post("/login", data=form).status_code == 401
+        for _ in range(2):
+            token = login(client, pin="813927")
+            assert client.get("/dashboard").url.path == "/dashboard"
+            client.post("/logout", data={"csrf": token})
+        with TestSession() as db:
+            record = db.get(CustomerPin, first_id)
+            assert record.is_permanent and record.version == 2 and record.failed_attempts == 0
+
+
+def test_personal_pin_change_requires_current_pin_and_revokes_other_sessions(portal):
+    client, _, _, _ = portal
+    token = login(client)
+    form = {"csrf": token, "new_pin": "490738", "confirm_pin": "490738"}
+    assert 'name="current_pin"' in client.get("/pin").text
+    for invalid in ({"csrf": "bad"}, {"confirm_pin": "123456"}, {"new_pin": CUSTOMER_PIN, "confirm_pin": CUSTOMER_PIN},
+                    {"new_pin": "１２３４５６", "confirm_pin": "１２３４５６"}):
+        assert client.post("/pin", data={**form, "current_pin": CUSTOMER_PIN, **invalid}).status_code == 400
+    assert client.post("/pin", data=form).status_code == 401
+    assert client.post("/pin", data={**form, "current_pin": "000000"}).status_code == 401
+    with TestClient(app) as other:
+        login(other)
+        response = client.post("/pin", data={**form, "current_pin": CUSTOMER_PIN})
+        assert response.url.path == "/dashboard"
+        assert other.get("/dashboard").url.path == "/login"
+        fields = {"csrf": form_csrf(other.get("/login").text), "phone": "71234567", "pin": CUSTOMER_PIN}
+        assert other.post("/login", data=fields).status_code == 401
+        login(other, pin="490738")
+        assert other.get("/dashboard").url.path == "/dashboard"
+
+
+def test_legacy_used_or_expired_pins_require_reset(portal):
+    client, TestSession, first_id, _ = portal
+    fields = {"csrf": form_csrf(client.get("/login").text), "phone": "71234567", "pin": CUSTOMER_PIN}
+    for claimed, minutes in ((True, 10), (False, -1)):
+        with TestSession() as db:
+            pin = db.get(CustomerPin, first_id)
+            pin.claimed = claimed
+            pin.expires_at = utcnow() + timedelta(minutes=minutes)
+            db.commit()
+        assert client.post("/login", data=fields).status_code == 401
+        assert client.get("/dashboard").url.path == "/login"
 
 
 def test_customer_login_form_and_brand(portal):
@@ -196,6 +351,8 @@ def test_customer_login_form_and_brand(portal):
     page = client.get("/login")
     assert 'name="email"' not in page.text and 'type="tel" name="phone"' in page.text
     assert 'name="password"' not in page.text
+    assert 'name="pin" inputmode="numeric"' in page.text
+    assert 'name="pin"' not in client.get("/login?admin=true").text
     assert 'Medeiros Servicios Digitales' in page.text
     icon = client.get("/favicon.ico")
     assert icon.status_code == 200 and icon.headers["content-type"] == "image/jpeg"
@@ -212,7 +369,7 @@ def test_customer_login_form_and_brand(portal):
 @pytest.mark.parametrize(("method", "stage"), [("scalar", "consultar_usuario"), ("commit", "registrar_acceso")])
 def test_login_database_failure_is_private_and_retryable(portal, monkeypatch, caplog, admin, method, stage):
     client, TestSession, _, _ = portal
-    fields = {"email": "admin@example.test", "password": "admin-test-password"} if admin else {"phone": "71234567"}
+    fields = {"email": "admin@example.test", "password": "admin-test-password"} if admin else {"phone": "71234567", "pin": CUSTOMER_PIN}
     fields["csrf"] = form_csrf(client.get("/login?admin=true" if admin else "/login").text)
 
     def fail(*args, **kwargs):
@@ -284,7 +441,7 @@ def test_updated_phone_replaces_old_access_and_inactive_users_cannot_login(porta
     client.post(f"/admin/clients/{first_id}/edit", data=form)
     client.post("/logout", data={"csrf": csrf})
     token = form_csrf(client.get("/login").text)
-    credentials = {"phone": "71234567", "csrf": token}
+    credentials = {"phone": "71234567", "pin": CUSTOMER_PIN, "csrf": token}
     assert client.post("/login", data=credentials).status_code == 401
     csrf = login(client, "71000222")
     client.post("/logout", data={"csrf": csrf})

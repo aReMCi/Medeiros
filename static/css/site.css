@@ -142,6 +142,20 @@ svg { stroke: currentColor; stroke-width: 1.7; fill: none; stroke-linecap: round
 .login-card h1 { font-size: 2rem; }
 .login-card .subheading { margin-bottom: 26px; }
 .login-card .button { margin-top: 6px; }
+.pin-help { margin-top: 16px; }
+.pin-card { max-width: 500px; margin: 0 auto; overflow-wrap: anywhere; }
+.pin-card h1 { font-size: 1.85rem; }
+.pin-card .form-stack, .pin-actions { margin-top: 24px; }
+.pin-actions, .pin-receipt, .customer-heading { flex-wrap: wrap; }
+.pin-actions, .pin-receipt { display: flex; align-items: center; gap: 16px; }
+.pin-actions a, .customer-heading a { text-align: center; }
+.pin-receipt {
+  margin: 24px 0; padding: 18px; border-radius: 14px; justify-content: center; background: var(--field);
+}
+#issued-pin { letter-spacing: .14em; font-size: 2rem; font-weight: 700; color: var(--accent); user-select: all; }
+#clientes tr:target { background: var(--blue-bg); }
+.pin-reset summary { color: var(--accent); font-weight: 600; cursor: pointer; padding: 8px; }
+.pin-reset p { color: var(--muted); margin-bottom: 10px; }
 .login-switch { text-align: center; padding-top: 21px; margin-top: 24px; border-top: 1px solid var(--line); font-size: .92rem; font-weight: 600; }
 @media (prefers-color-scheme: light) {
   .guest { background: radial-gradient(ellipse at 84% 32%, var(--glow), transparent 54%), #f9fbff; }

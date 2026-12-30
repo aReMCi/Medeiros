@@ -31,6 +31,35 @@ class User(Base):
 
     subscriptions: Mapped[list["Subscription"]] = relationship(back_populates="customer", order_by="Subscription.id")
     requests: Mapped[list["VerificationRequest"]] = relationship(back_populates="customer")
+    pin: Mapped[Optional["CustomerPin"]] = relationship(cascade="all, delete-orphan")
+
+
+class CustomerPin(Base):
+    __tablename__ = "customer_pins"
+
+    customer_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    pin_hash: Mapped[str] = mapped_column(String(255))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    claimed: Mapped[bool] = mapped_column(Boolean, default=False)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
+    # Prevent stale writes when the PIN is replaced.
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
+
+    @property
+    def is_permanent(self) -> bool:
+        # Any remaining temporary credentials from revision 0006 require an admin reset.
+        return self.expires_at is None and not self.claimed
+
+    @property
+    def status(self) -> str:
+        if not self.is_permanent:
+            return "Requiere nuevo PIN"
+        if self.locked_until and self.locked_until > utcnow():
+            return "PIN bloqueado"
+        return "PIN permanente"
 
 
 class Subscription(Base):

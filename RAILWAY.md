@@ -1,6 +1,6 @@
 # Primera prueba de Medeiros en Railway
 
-La aplicación web y MySQL van en el mismo proyecto de Railway. Solo la web necesita un dominio público. La base empieza vacía y los datos de tu equipo quedan en `local.db`. Usa datos de prueba, ya que el ingreso de clientes solo comprueba el número de celular.
+La aplicación web y MySQL van en el mismo proyecto de Railway. Solo la web necesita un dominio público. La base empieza vacía y los datos de tu equipo quedan en `local.db`. Usa datos de prueba para verificar el ingreso con celular y PIN.
 
 ## 1. Hacer el primer commit y publicar en GitHub
 
@@ -59,14 +59,22 @@ Agrega estas rutas al final del dominio generado.
 | `/admin/historico` | Permite al administrador consultar las suscripciones pausadas o vencidas. |
 | `/login` | Permite entrar como cliente desde otra ventana privada. |
 
-1. Crea un cliente ficticio con celular `00000001`. Asígnale Netflix con `prueba@example.org` y Flujo TV con usuario `demo_tv`, con fecha de inicio de hoy y un mes pagado.
-2. En una ventana privada, entra con ese número y comprueba que aparezcan los dos servicios.
+1. Crea un cliente ficticio con celular `00000001`. Copia el PIN permanente que se muestra una sola vez. Asígnale Netflix con `prueba@example.org` y Flujo TV con usuario `demo_tv`, con fecha de inicio de hoy y un mes pagado.
+2. En una ventana privada, entra con el celular y el PIN generado. Comprueba que aparezcan los dos servicios. Cierra la sesión y vuelve a entrar con el mismo PIN.
 3. Desactiva ambos servicios desde administración. Recarga el panel del cliente y verifica el mensaje «No tiene suscripciones vigentes». En **Histórico** podrás volver a activarlos.
 4. Una vez confirmado el acceso del administrador, elimina solo `INITIAL_ADMIN_EMAIL` e `INITIAL_ADMIN_PASSWORD_HASH` de las variables de la web. Conserva `DATABASE_URL`, `SECRET_KEY`, `ENVIRONMENT` y `COOKIE_SECURE`. Aplica los cambios y comprueba que puedes volver a entrar y que sigue el cliente de prueba. El proceso respeta al administrador existente en los siguientes despliegues.
 
 ## Actualizaciones y diagnóstico
 
 Con los [despliegues automáticos de GitHub](https://docs.railway.com/deployments/github-autodeploys) activos, los cambios que publiques en `main` volverán a desplegar la web. Conserva el mismo servicio MySQL para mantener los datos.
+
+### Cambio de acceso para clientes existentes
+
+Antes de publicar la versión con PIN, respalda MySQL y avisa a los clientes que ingresaban solo con su celular que deberán solicitar un PIN. Conserva la `SECRET_KEY` y la conexión a la misma base de datos. La migración `0006_customer_pins` se aplica con el despliegue y crea una tabla adicional. Las sesiones creadas con el celular como único dato dejan de funcionar. El ingreso de administración sigue usando correo y contraseña.
+
+Entra en **Administración → Clientes**. Pulsa **Generar PIN** para cada cliente cuando esté listo y entrégaselo en privado tras verificar su identidad. El PIN de seis dígitos se muestra al generarlo y sirve para todas las sesiones hasta que el cliente lo cambie o uses **Restablecer PIN**. El cambio de `SECRET_KEY` requiere volver a emitir los PIN de todos los clientes.
+
+Si ya se usaban PIN temporales, la migración `0007_permanent_pins` convierte en permanentes los vigentes y sin usar de clientes activos. Los PIN personales siguen funcionando. Si aparece **Requiere nuevo PIN**, usa **Restablecer PIN**.
 
 ### Error 1146 al entrar al panel
 

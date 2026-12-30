@@ -4,21 +4,21 @@ MVP web para gestionar clientes, asignaciones de suscripción y solicitudes de s
 
 **Primera prueba en Internet** · Sigue la [guía para publicar en GitHub y desplegar en Railway](RAILWAY.md). El entorno de prueba empieza con una base MySQL independiente de la base local.
 
-> **Límite de seguridad y uso:** el portal no lee buzones para extraer códigos de Netflix, no guarda ni muestra códigos de autenticación y no automatiza mecanismos de verificación. El cliente debe completar los pasos de acceso por el flujo oficial del proveedor; las solicitudes sensibles se derivan al administrador. La plataforma no guarda contraseñas de cuentas de streaming ni reemplaza los términos o controles del proveedor.
+> **Límite de seguridad y uso:** el portal no lee buzones para extraer códigos de Netflix, no guarda ni muestra códigos de autenticación de otras plataformas y no automatiza mecanismos de verificación. El cliente debe completar los pasos de acceso por el flujo oficial del proveedor; las solicitudes sensibles se derivan al administrador. La plataforma no guarda contraseñas de cuentas de streaming ni reemplaza los términos o controles del proveedor.
 
 ## Arquitectura
 
 - **FastAPI** sirve páginas HTML con Jinja2 y recursos estáticos HTML/CSS.
 - **SQLAlchemy 2** modela usuarios, suscripciones, solicitudes e historial de auditoría.
 - **Alembic** aplica el esquema versionado de MySQL 8.
-- **Acceso**. El administrador usa una contraseña con Argon2 vía `pwdlib`. Las sesiones usan una cookie firmada, `HttpOnly`, `SameSite=Lax` y `Secure` configurable. Token CSRF en formularios.
+- **Acceso**. Los PIN de clientes y la contraseña del administrador se verifican con Argon2 mediante `pwdlib`. Las sesiones usan una cookie firmada, `HttpOnly`, `SameSite=Lax` y `Secure` configurable. Token CSRF en formularios.
 - **Autorización:** todos los endpoints mutables exigen rol administrador cuando corresponde. El portal obtiene las suscripciones del cliente autenticado. Si tiene varias, comprueba que el servicio elegido esté activo y le pertenezca antes de crear la solicitud.
 - **Limitación de frecuencia:** SlowAPI por IP más límite de solicitudes por cliente en base de datos.
 - **Correo:** los campos OAuth del ejemplo son marcadores para una futura integración de notificaciones salientes. No están conectados en este MVP. Si se agregan Gmail API o Microsoft Graph, usar scopes mínimos de envío (`gmail.send` / `Mail.Send`), OAuth 2.0 y cifrado de tokens en reposo; no solicitar scopes de lectura de buzones ni procesar mensajes con códigos de acceso.
 
 ## Funciones incluidas
 
-- El cliente ingresa únicamente con su número de celular. El administrador usa el enlace **Acceso de administrador** para ingresar con su correo y contraseña.
+- El cliente ingresa con su celular y un PIN de seis dígitos de Medeiros. El administrador usa el enlace **Acceso de administrador** para ingresar con su correo y contraseña.
 - El panel del cliente muestra solo las suscripciones activas, los períodos pagados y su historial de solicitudes. Si no tiene servicios activos, muestra «No tiene suscripciones vigentes».
 - Solicitud de soporte simulada, con opción de derivación a revisión del administrador; no contiene campos para códigos o credenciales.
 - Panel administrativo para registrar, editar, activar/desactivar clientes; registrar, editar, asignar y activar/desactivar suscripciones; actualizar estado y nota de solicitudes.
@@ -47,15 +47,31 @@ MVP web para gestionar clientes, asignaciones de suscripción y solicitudes de s
 
 En desarrollo sin Docker, crea un entorno virtual, instala `requirements.txt`, prepara MySQL 8 y define `DATABASE_URL`; después ejecuta `alembic upgrade head`, `python -m app.seed_admin` y `uvicorn app.main:app --reload`.
 
-## Acceso por celular
+## Acceso con celular y PIN
 
-**Importante.** El ingreso por celular identifica una cuenta sin verificar la identidad de la persona. Cualquiera que conozca el número puede ver el panel, consultar el historial y enviar solicitudes de soporte. Para exponer el portal a Internet, se recomienda verificar primero la titularidad del número. Solo administración puede ver los correos y nombres de usuario de las suscripciones.
+El administrador entra en `/login?admin=true` con su correo y contraseña. Los clientes entran en `/login` con su celular y un PIN de Medeiros de exactamente seis dígitos, incluidos los ceros iniciales.
 
-El formulario de clientes en `/login` solo pide el celular. Al registrar, editar o iniciar sesión se comparan de 7 a 15 dígitos. Se admiten espacios, puntos, guiones, paréntesis y un signo + inicial. Si el número se registró con prefijo internacional, hay que incluir esos mismos dígitos al ingresar. Por ejemplo, `+591 7123-4567` y `59171234567` identifican al mismo cliente. No se añade un prefijo automáticamente ni se envían SMS.
+1. Al crear un cliente, Medeiros genera un PIN aleatorio y permanente de seis dígitos. Para un cliente anterior sin PIN, abre **Administración → Clientes → Generar PIN**. Si falta su celular, agrégalo y guarda el cambio primero.
+2. El administrador ve el PIN solo al generarlo. Verifica la identidad del cliente y usa **Copiar PIN** para compartirlo en privado. La aplicación no envía mensajes.
+3. El cliente entra directamente al panel con su celular y el mismo PIN en cada visita. El PIN no caduca. Si desea cambiarlo, puede hacerlo desde **Cambiar PIN** con su PIN actual.
+4. Si olvida el PIN o se cierra la pantalla antes de copiarlo, usa **Restablecer PIN → Confirmar y generar PIN**. Se genera otro PIN permanente, se invalida el anterior y se cierran las sesiones del cliente.
 
-Al actualizar una instalación existente, ejecuta `alembic upgrade head` antes de abrir el portal. La revisión `0004_service_accounts` elimina los hashes de las contraseñas de clientes e impide volver a guardarlos. Conserva el acceso del administrador. Entra como administrador y abre **Clientes**. Completa y guarda el número en cada fila marcada **Falta celular**. Hasta entonces, esos clientes no podrán iniciar una sesión nueva. Los correos históricos se conservan en la base y no sirven para el ingreso de clientes.
+Después de cinco PIN incorrectos consecutivos, la cuenta queda bloqueada durante quince minutos. El número debe tener de 7 a 15 dígitos. Se admiten espacios, puntos, guiones, paréntesis y un signo + inicial. Si se registró con prefijo internacional, hay que incluir esos dígitos al ingresar.
 
-La revisión `0004_service_accounts` es irreversible. Alembic actúa sobre la base configurada. Las copias históricas independientes requieren limpieza por separado.
+### Actualizar una instalación anterior
+
+La migración `0006_customer_pins` crea la tabla `customer_pins` y conserva los registros anteriores. Los clientes que ingresaban solo con el celular deben pedir su primer PIN al administrador. Sus sesiones anteriores dejan de dar acceso al panel. No hay un PIN predeterminado. Conserva la misma `SECRET_KEY` entre despliegues. Si cambias esa clave deberás volver a emitir los PIN, porque se usa para protegerlos además del hash de Argon2.
+
+La migración `0007_permanent_pins` conserva los PIN personales y elimina el vencimiento de los PIN temporales vigentes y sin usar de clientes activos. Los temporales vencidos o ya usados siguen inhabilitados. Si ves **Requiere nuevo PIN**, pulsa **Restablecer PIN**.
+
+Para la base SQLite local, respalda `local.db` y ejecuta estos comandos desde la carpeta del proyecto.
+
+```bash
+DATABASE_URL=sqlite:///./local.db .venv/bin/python -m alembic upgrade head
+DATABASE_URL=sqlite:///./local.db .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+La revisión `0004_service_accounts` eliminó las contraseñas anteriores de los clientes de forma irreversible. Las copias históricas independientes requieren limpieza por separado.
 
 ## Registrar una o varias suscripciones
 
@@ -80,6 +96,7 @@ La migración `0003_multiple_subscriptions` conserva los vencimientos anteriores
 ## Esquema principal
 
 - `users` conserva el celular único del cliente, el correo del administrador, el rol, el estado y el hash de contraseña solo para el administrador.
+- `customer_pins` conserva el hash del PIN, la versión de acceso, los intentos fallidos y el plazo de bloqueo.
 - `subscriptions` guarda el servicio, el correo de la cuenta o el usuario de Flujo TV, el cliente asignado, la fecha de inicio, los meses pagados, el estado y el vencimiento. No se guardan contraseñas de proveedores.
 - `verification_requests`: cliente, suscripción asociada, resumen no sensible, estado y nota administrativa. No hay columna de código.
 - `audit_events`: actor, acción, entidad y fecha; evitar incluir secretos en los detalles operativos.

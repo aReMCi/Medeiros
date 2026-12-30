@@ -69,7 +69,7 @@
       <input type="hidden" name="csrf" value="{{ csrf_token }}">
       <label>Nombre completo<input name="full_name" required minlength="2" maxlength="160" autocomplete="off"></label>
       <label>Número de celular{{ phone_input() }}</label>
-      <p class="fine-print">El cliente ingresará solo con este número. Verifica que le pertenezca antes de guardar.</p>
+      <p class="fine-print">Se generará un PIN permanente de seis dígitos. Cópialo al guardar, ya que solo se mostrará una vez.</p>
       <button class="button button-primary" type="submit">Crear cliente</button>
     </form>
   </div>
@@ -77,18 +77,22 @@
 <section class="card history-card"><div class="section-heading"><div><p class="eyebrow">OPERACIONES</p><h2>Historial de solicitudes</h2></div><span class="record-count">Últimas {{ requests|length }}</span></div>
   {% if requests %}<div class="table-wrap"><table><thead><tr><th>Cliente / solicitud</th><th>Suscripción</th><th>Creada</th><th>Estado y nota al cliente</th></tr></thead><tbody>{% for item in requests %}<tr><td><strong>{{ item.customer.full_name }}</strong><small>{{ item.summary }}</small><small>#{{ item.id }}</small></td><td>{% if item.subscription.is_archived %}<a href="/admin/historico#suscripcion-{{ item.subscription_id }}">Ver en Histórico</a>{% else %}{{ item.subscription.provider }} · #{{ item.subscription_id }}{% endif %}</td><td>{{ item.created_at.strftime('%d/%m/%Y %H:%M') }}</td><td><form method="post" action="/admin/requests/{{ item.id }}/update" class="request-update"><input type="hidden" name="csrf" value="{{ csrf_token }}"><select name="status"><option value="pending" {% if item.status == 'pending' %}selected{% endif %}>Pendiente</option><option value="admin_review" {% if item.status == 'admin_review' %}selected{% endif %}>Revisión admin.</option><option value="completed" {% if item.status == 'completed' %}selected{% endif %}>Completada</option><option value="closed" {% if item.status == 'closed' %}selected{% endif %}>Cerrada</option></select><textarea name="admin_note" rows="2" maxlength="1000" placeholder="Nota visible al cliente">{{ item.admin_note or '' }}</textarea><button class="button button-quiet button-small" type="submit">Actualizar</button></form></td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state compact"><span>Aún no hay solicitudes que revisar.</span></div>{% endif %}
 </section>
-<section class="card history-card">
+<section class="card history-card" id="clientes">
   <div class="section-heading">
     <div><p class="eyebrow">Directorio</p><h2>Clientes <span class="heading-count">{{ clients|length }}</span></h2></div>
   </div>
   {% if clients %}
   {% if clients|rejectattr('phone')|list %}
-  <p class="notice notice-pending">Hay clientes sin celular. Agrega y guarda su número para habilitar el inicio de sesión.</p>
+  <p class="notice notice-pending">Hay clientes sin celular. Guarda su número para poder generarles un PIN.</p>
+  {% endif %}
+  {% set pending = clients|selectattr('is_active')|selectattr('phone')|rejectattr('pin')|list %}
+  {% if pending %}
+  <p class="notice notice-pending">Clientes sin PIN ({{ pending|length }}). Usa «Generar PIN» cuando cada cliente esté listo para ingresar.</p>
   {% endif %}
   <div class="table-wrap">
     <table><thead><tr><th>Cliente</th><th>Suscripciones</th><th>Estado</th><th>Administrar</th></tr></thead>
       <tbody>{% for client in clients %}
-      <tr>
+      <tr id="cliente-{{ client.id }}">
         <td>
           <strong>{{ client.full_name }}</strong>
           {% if client.phone %}<small>{{ client.phone }}</small>
@@ -99,7 +103,10 @@
           <a class="service-link" href="#suscripcion-{{ sub.id }}">{{ sub.provider }} · #{{ sub.id }}</a>
           {% else %}<span class="muted-copy">Sin asignar</span>{% endfor %}
         </td>
-        <td>{% if client.is_active %}<span class="pill pill-green">Activo</span>{% else %}<span class="pill pill-red">Desactivado</span>{% endif %}</td>
+        <td>
+          {% if client.is_active %}<span class="pill pill-green">Activo</span>{% else %}<span class="pill pill-red">Desactivado</span>{% endif %}
+          <small>{{ client.pin.status if client.pin else 'Sin PIN' }}</small>
+        </td>
         <td>
           <div class="action-stack">
             <form method="post" action="/admin/clients/{{ client.id }}/edit" class="inline-edit">
@@ -112,6 +119,21 @@
               <input type="hidden" name="csrf" value="{{ csrf_token }}">
               <button class="button button-quiet button-small" type="submit">{% if client.is_active %}Desactivar{% else %}Activar{% endif %}</button>
             </form>
+            {% if client.is_active and client.phone %}
+            <form method="post" action="/admin/clients/{{ client.id }}/pin" class="pin-reset">
+              <input type="hidden" name="csrf" value="{{ csrf_token }}">
+              <input type="hidden" name="version" value="{{ client.pin.version if client.pin else 0 }}">
+              {% if client.pin %}
+              <details>
+                <summary>Restablecer PIN</summary>
+                <p>Se anulará el PIN anterior y se cerrarán las sesiones de {{ client.full_name }}.</p>
+                <button class="button button-quiet button-small" type="submit">Confirmar y generar PIN</button>
+              </details>
+              {% else %}
+              <button class="button button-quiet button-small" type="submit">Generar PIN</button>
+              {% endif %}
+            </form>
+            {% endif %}
           </div>
         </td>
       </tr>

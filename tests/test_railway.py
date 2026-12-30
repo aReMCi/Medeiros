@@ -1,8 +1,11 @@
 import json
 import re
 import secrets
+from datetime import timedelta
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, inspect, select, text
@@ -13,7 +16,7 @@ from app import predeploy, railway
 from app.config import DEVELOPMENT_KEY, Settings
 from app.database import Base
 from app.main import health
-from app.models import User
+from app.models import CustomerPin, Subscription, User, utcnow
 from app.security import hash_password, verify_password
 
 
@@ -121,16 +124,76 @@ def test_railway_start_without_predeploy_initializes_empty_database(monkeypatch,
             "csrf": csrf(panel), "full_name": "Cliente Prueba", "phone": "00000001",
         })
         assert "Cliente Prueba" in result.text
+        generated = re.search(r'id="issued-pin">([0-9]{6})<', result.text).group(1)
+        client.post("/logout", data={"csrf": csrf(result)})
+        first = client.post("/login", data={"csrf": csrf(client.get("/login")), "phone": "00000001", "pin": generated})
+        assert first.url.path == "/dashboard"
 
     # Simulate the next deployment with the initial credentials already removed.
     monkeypatch.delenv("INITIAL_ADMIN_EMAIL")
     monkeypatch.delenv("INITIAL_ADMIN_PASSWORD_HASH")
     predeploy.prepare_database(database)
     with TestClient(web.app, base_url="https://example.org") as client:
-        result = client.post("/login", data={"csrf": csrf(client.get("/login")), "phone": "00000001"})
+        form = {"csrf": csrf(client.get("/login")), "phone": "00000001"}
+        assert client.post("/login", data=form).status_code == 401
+        result = client.post("/login", data={**form, "pin": generated})
         assert result.url.path == "/dashboard" and "No tiene suscripciones vigentes" in result.text
     with Session(database) as db:
         assert db.scalars(select(User.role).order_by(User.id)).all() == ["admin", "customer"]
+    database.dispose()
+
+
+def test_pin_migration_preserves_previous_users_and_subscriptions(tmp_path):
+    database = create_engine(f"sqlite:///{tmp_path / 'existing.db'}")
+    with database.connect() as connection:
+        config = Config("alembic.ini")
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0005_flujo_username")
+    with Session(database) as db:
+        customer = User(full_name="Cliente anterior", phone="71111222", role="customer")
+        admin = User(full_name="Admin", role="admin", email="admin@example.org", password_hash=hash_password("test-admin"))
+        customer.subscriptions.append(Subscription(provider="Netflix", account_label="Existente"))
+        db.add_all([customer, admin])
+        db.commit()
+        customer_id, admin_id, sub_id = customer.id, admin.id, customer.subscriptions[0].id
+    predeploy.prepare_database(database)
+    predeploy.prepare_database(database)
+    with Session(database) as db:
+        assert db.get(Subscription, sub_id).customer_id == customer_id
+        assert db.get(User, customer_id).phone == "71111222"
+        assert db.get(User, customer_id).pin is None
+        assert verify_password("test-admin", db.get(User, admin_id).password_hash)
+        assert not db.scalars(select(CustomerPin)).all()
+    database.dispose()
+
+
+def test_permanent_pin_migration_only_promotes_active_unused_credentials(tmp_path):
+    database = create_engine(f"sqlite:///{tmp_path / 'pins.db'}")
+    config = Config("alembic.ini")
+    with database.connect() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0006_customer_pins")
+    future, past = utcnow() + timedelta(minutes=30), utcnow() - timedelta(minutes=1)
+    with Session(database) as db:
+        for idx, (expires, claimed, active) in enumerate([
+            (future, False, True), (past, False, True), (future, True, True),
+            (future, False, False), (None, False, True),
+        ], start=1):
+            user = User(id=idx, full_name=f"Cliente {idx}", role="customer", is_active=active)
+            user.pin = CustomerPin(pin_hash=f"test-hash-{idx}", version=3, claimed=claimed,
+                                   expires_at=expires, failed_attempts=2, locked_until=future)
+            db.add(user)
+        db.commit()
+    with database.connect() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+    with Session(database) as db:
+        pins = db.scalars(select(CustomerPin).order_by(CustomerPin.customer_id)).all()
+        assert [pin.expires_at for pin in pins] == [None, past, future, future, None]
+        assert [pin.customer_id for pin in pins if pin.is_permanent] == [1, 5]
+        for pin in pins:
+            assert pin.pin_hash == f"test-hash-{pin.customer_id}" and pin.version == 3
+            assert pin.failed_attempts == 2 and pin.locked_until == future
     database.dispose()
 
 

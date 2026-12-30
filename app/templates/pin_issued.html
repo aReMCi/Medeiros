@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{# During a local update Jinja can reload this file before the Python server restarts. #}
+{% set legacy = issued_pin is undefined and temporary_pin is defined %}
+{% set pin = temporary_pin if legacy else issued_pin|default('') %}
+{% set valid = pin is string and pin|length == 6 and pin.isascii() and pin.isdigit() %}
+{% block title %}PIN de acceso{% endblock %}
+{% block content %}
+<section class="card pin-card">
+  <p class="eyebrow">Acceso de cliente</p>
+  <h1>{{ 'PIN temporal' if legacy else 'PIN permanente' }}</h1>
+  <p class="subheading">Para <strong>{{ client.full_name }}</strong> · {{ client.phone }}</p>
+  {% if valid %}
+  <div class="pin-receipt">
+    <code id="issued-pin">{{ pin }}</code>
+    <button type="button" id="copy-pin" class="button button-quiet button-small" aria-live="polite" hidden>Copiar PIN</button>
+  </div>
+  <p id="pin-copy-status" class="notice notice-pending" role="status" hidden></p>
+  {% if legacy %}
+  <p class="notice notice-pending" role="alert">El servidor sigue usando la versión anterior. Reinícialo y usa «Restablecer PIN» en Clientes para generar un PIN permanente antes de compartirlo.</p>
+  {% else %}
+  <p>El cliente puede entrar con su celular y este PIN cada vez que lo necesite. El PIN seguirá vigente hasta que el cliente lo cambie o tú lo restablezcas.</p>
+  <p class="fine-print pin-help">Cópialo antes de salir. Solo se muestra en esta pantalla. Verifica la identidad del cliente antes de compartirlo por privado.</p>
+  {% endif %}
+  {% else %}
+  <p class="notice notice-error" role="alert">No se pudo mostrar el PIN. Vuelve a Clientes y usa «Restablecer PIN» para generar uno nuevo.</p>
+  {% endif %}
+  <div class="pin-actions">
+    <a href="/admin#registrar-suscripcion" class="button button-primary">Registrar suscripción</a>
+    <a href="/admin#cliente-{{ client.id }}">Volver al cliente</a>
+  </div>
+</section>
+{% if valid %}<script src="/static/js/pin-receipt.js?v=2" defer></script>{% endif %}
+{% endblock %}

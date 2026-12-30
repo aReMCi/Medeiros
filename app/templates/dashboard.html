@@ -2,9 +2,9 @@
 {% from "subscription_fields.html" import sub_status, service_tabs %}
 {% block title %}Mi panel{% endblock %}
 {% block content %}
-<section class="page-heading">
+<section class="page-heading customer-heading">
   <div><p class="eyebrow">ESPACIO DEL CLIENTE</p><h1>Hola, {{ user.full_name.split(' ')[0] }}.</h1>{% if subscriptions %}<p class="subheading">Revisa tus suscripciones y el estado de tus solicitudes.</p>{% endif %}</div>
-  <span class="pill pill-neutral">Cliente activo</span>
+  <a href="/pin" class="button button-quiet button-small">Cambiar PIN</a>
 </section>
 {% if not subscriptions %}
 <section class="card empty-state no-subscriptions">
